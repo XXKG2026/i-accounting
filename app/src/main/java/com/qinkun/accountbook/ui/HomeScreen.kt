@@ -213,7 +213,7 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
             containerColor = AppColor.ink,
         ) {
-            Icon(Icons.Filled.Add, "记一笔", tint = AppColor.surface)
+            ManualPenIcon(size = 26.dp, tint = AppColor.surface)
         }
     }
 

@@ -66,7 +66,15 @@ fun TxRow(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(CategoryStyle.emoji(t.category), fontSize = 16.sp)
+                // 手动记账的那几笔用笔图标区分开：自动采集的看 emoji，手写的看笔
+                if (t.sourceApp == "手动") {
+                    ManualPenIcon(
+                        size = 22.dp,
+                        tint = if (t.type == TxType.EXPENSE) AppColor.accentDeep else AppColor.income,
+                    )
+                } else {
+                    Text(CategoryStyle.emoji(t.category), fontSize = 16.sp)
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
