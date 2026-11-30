@@ -245,6 +245,13 @@ object ScreenPageParser {
     /** 锚点前面常见的页面标题 / 导航按钮 */
     private val BACKWARD_NOISE = Regex("""支付|付款|返回|关闭|结果|收银|订单|完成|详情""")
 
+    /**
+     * 页面上的操作按钮，不是商户名。
+     * 真事：美团付款页没有店名时，正向扫描第一个「像名字」的节点是「屏蔽」
+     * （营销弹窗右上角的「屏蔽」按钮），于是账本里出现一笔商户名叫「屏蔽」的支出。
+     */
+    private val UI_ACTION = Regex("""屏蔽|关闭|举报|投诉|不感兴趣|退订|拒收|免打扰|我知道了|以后再说|残忍拒绝|跳过""")
+
     /** 按节点挑商户名：美团类页面优先往锚点前面找（店名在「支付成功」上面），其余 App 先往后找 */
     fun extractMerchant(nodes: List<String>, anchorIdx: Int, preferBackward: Boolean = false): String? {
         fun scanBackward(): String? {
@@ -286,6 +293,8 @@ object ScreenPageParser {
         if (BACKWARD_NOISE.containsMatchIn(raw)) return false
         if (raw.startsWith("[") || raw.startsWith("【")) return false
         if (raw == "回复" || raw.startsWith("邀您")) return false
+        // 「屏蔽」「关闭」「不感兴趣」这类按钮不是店名
+        if (UI_ACTION.containsMatchIn(raw)) return false
         // 带感叹号的营销长句（「10元专属福利！送酒通用」）不是店名
         if (raw.contains('！') || raw.contains('!')) return false
         return true
