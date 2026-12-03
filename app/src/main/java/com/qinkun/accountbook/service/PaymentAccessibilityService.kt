@@ -119,14 +119,18 @@ class PaymentAccessibilityService : AccessibilityService() {
         return out
     }
 
+    /** 截断并去掉相邻重复的文本/描述，避免把同一节点重复送去解析 */
+    private fun appendNodeText(value: CharSequence?, out: MutableList<String>) {
+        val text = value?.toString()?.trim()?.take(80).orEmpty()
+        if (text.isNotEmpty() && out.lastOrNull() != text) out.add(text)
+    }
+
     /** 递归收文本。深度放到 40、节点放到 160：微信/支付宝的结果页 12 层根本不够 */
     private fun collectNodeTexts(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
         if (node == null || depth > MAX_DEPTH || out.size >= MAX_NODES) return
         if (!node.isVisibleToUser) return
-        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it.take(80)) }
-        node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            if (out.lastOrNull() != it) out.add(it.take(80))
-        }
+        appendNodeText(node.text, out)
+        appendNodeText(node.contentDescription, out)
         for (i in 0 until node.childCount) {
             runCatching { collectNodeTexts(node.getChild(i), out, depth + 1) }
         }

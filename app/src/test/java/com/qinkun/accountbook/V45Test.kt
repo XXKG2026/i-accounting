@@ -34,7 +34,7 @@ class V45Test {
 
     @Test
     fun actionButtons_areNotMerchants() {
-        val page = listOf("支付成功", "¥26.00", "关闭", "举报", "不感兴趣", "以后再说", "完成")
+        val page = listOf("支付成功", "¥26.00", "支付方式", "信用卡", "关闭", "举报", "不感兴趣", "以后再说", "完成")
         val o = ScreenPageParser.analyze(MT, page)
         if (o is ScreenPageParser.Outcome.Ok) {
             val m = o.parsed.merchant

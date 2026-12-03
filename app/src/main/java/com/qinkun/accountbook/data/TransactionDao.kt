@@ -30,7 +30,7 @@ interface TransactionDao {
         """SELECT * FROM transactions
            WHERE amountCents = :amount
              AND occurredAt BETWEEN :from AND :to
-           ORDER BY ABS(occurredAt - :center) LIMIT 5"""
+           ORDER BY ABS(occurredAt - :center)"""
     )
     suspend fun findTwinCandidates(amount: Long, from: Long, to: Long, center: Long): List<Transaction>
 
@@ -56,7 +56,9 @@ interface TransactionDao {
         // 第二级：两条通道各抓一次（同 App 的页面+通知，或淘宝页面+支付宝通知）
         val twin = findTwinCandidates(
             tx.amountCents,
-            tx.occurredAt - TwinRules.TWIN_WINDOW_MS, tx.occurredAt + TwinRules.TWIN_WINDOW_MS, tx.occurredAt,
+            tx.occurredAt - TwinRules.SAME_APP_PLACEHOLDER_WINDOW_MS,
+            tx.occurredAt + TwinRules.SAME_APP_PLACEHOLDER_WINDOW_MS,
+            tx.occurredAt,
         ).firstOrNull { TwinRules.isTwin(it, tx) }
 
         if (twin != null) {

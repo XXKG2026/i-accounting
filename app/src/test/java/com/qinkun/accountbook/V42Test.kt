@@ -101,7 +101,7 @@ class V42Test {
 
     @Test
     fun meituan_takeout_recorded_as_food() {
-        val r = ok(MTW, "支付成功", "张亮麻辣烫(高新店)", "¥26.80", "查看订单", "完成")
+        val r = ok(MTW, "支付成功", "张亮麻辣烫(高新店)", "¥26.80", "支付方式", "零钱", "查看订单", "完成")
         assertEquals(2680L, r.amountCents)
         assertEquals("张亮麻辣烫(高新店)", r.merchant)
         assertEquals("餐饮", TransactionParser.guessCategory(r.sourceApp, r.merchant, r.rawText, r.type))

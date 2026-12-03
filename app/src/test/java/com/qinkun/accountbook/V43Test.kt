@@ -35,9 +35,9 @@ class V43Test {
     )
 
     @Test
-    fun deliveryStatusPage_isRejected_notRecordedAsAmount() {
+    fun recommendationFeedPage_isNotAResultPage() {
         val o = ScreenPageParser.analyze(MTT, deliveryOnlyPage)
-        assertTrue("推荐卡上的 ¥15.96 不能被记成实付金额", o is ScreenPageParser.Outcome.Rejected)
+        assertTrue("含推荐流的付款后页面应静默跳过", o is ScreenPageParser.Outcome.NotResultPage)
     }
 
     /** 真实页面：支付成功 / ¥26.90 / 支付方式 / 招商银行信用卡(7161) + 达标营销文案 */

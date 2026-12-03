@@ -1,0 +1,213 @@
+package com.qinkun.accountbook
+
+import com.qinkun.accountbook.data.CategorySum
+import com.qinkun.accountbook.data.Transaction
+import com.qinkun.accountbook.data.TransactionDao
+import com.qinkun.accountbook.data.TwinRules
+import com.qinkun.accountbook.data.TxType
+import com.qinkun.accountbook.service.ScreenPageParser
+import com.qinkun.accountbook.service.TransactionParser
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 三条线上原文对应的采集、判页、金额、商户和 DAO 查重回归。 */
+class V46Test {
+
+    private val meituan = "com.sankuai.meituan"
+
+    private val receiptNoticeNodes = listOf(
+        "您已成功付款28.00元",
+        "您的美团订单已支付成功，点击查看详情>",
+    )
+
+    private val paymentReceiptNodes = listOf(
+        "支付成功", "¥28.00", "支付方式", "招商银行信用卡(7161)",
+        "本单使用【信用卡】支付成功", "您已达标(43/43)次", "02", "：", "59",
+        "1次奶茶免单", "屏蔽", "↓", "今日下单奖励", "10", "元",
+    )
+
+    private val recommendationPageNodes = listOf(
+        "支付成功", "预计011:50-12:050送达", "商家正在备餐", "订单详情", "1", "成长值+28",
+        "收货后到账", "查看权益", "美团外卖", "外卖福利派送中", "团购", "<500m",
+        "云酱酱·云南小锅米线【傣味酸汤】金汤百香果小锅米", "本店热销第 2 名", "回头客 490",
+        "¥", "15", ".", "99", "4 折", "半年售 2 千+", "闪购", "27分钟",
+        "农夫山泉 饮用天然水", "3", "50", "第 1 件价", "月售 100+", "佳佳超市（麓山店）",
+        "外卖", "15分钟", "...", "首页",
+    )
+
+    @Test
+    fun receiptNoticeAndPaymentPageWithin120Seconds_areOneDaoRowWithPaymentDetails() = runBlocking {
+        val notice = requireNotNull(
+            TransactionParser.parse(meituan, receiptNoticeNodes[0], receiptNoticeNodes.drop(1))
+        )
+        val outcome = ScreenPageParser.analyze(meituan, paymentReceiptNodes)
+        assertTrue("付款回执页应被识别: $outcome", outcome is ScreenPageParser.Outcome.Ok)
+        val page = (outcome as ScreenPageParser.Outcome.Ok).parsed
+        assertEquals(2800L, notice.amountCents)
+        assertEquals(notice.amountCents, page.amountCents)
+
+        val firstAt = 11 * 60 * 60 * 1000L + 18 * 60 * 1000L + 53_000L
+        val noticeTx = Transaction(
+            amountCents = notice.amountCents,
+            type = notice.type,
+            category = "购物",
+            merchant = notice.merchant,
+            sourceApp = notice.sourceApp,
+            note = notice.note,
+            occurredAt = firstAt,
+            rawText = receiptNoticeNodes.joinToString(" / "),
+        )
+        val pageTx = Transaction(
+            amountCents = page.amountCents,
+            type = page.type,
+            category = "餐饮",
+            merchant = page.merchant,
+            sourceApp = page.sourceApp,
+            note = page.note,
+            occurredAt = firstAt + 9_800L,
+            rawText = paymentReceiptNodes.joinToString(" / "),
+        )
+        val dao = InMemoryTwinDao()
+
+        assertEquals(1L, dao.insertIfNew(noticeTx))
+        assertTrue(TwinRules.isTwin(noticeTx, pageTx))
+        assertEquals(-1L, dao.insertIfNew(pageTx))
+        assertEquals("只应保留一笔", 1, dao.rows.size)
+        assertEquals("应优先留下付款页的商户", page.merchant, dao.rows.single().merchant)
+        assertEquals("应保留支付方式备注", page.note, dao.rows.single().note)
+    }
+
+    @Test
+    fun recommendationFeedPage_isNotAResultPage() {
+        assertTrue(
+            ScreenPageParser.analyze(meituan, recommendationPageNodes) is
+                ScreenPageParser.Outcome.NotResultPage
+        )
+    }
+
+    @Test
+    fun distanceTag_isNeverChosenAsMerchant() {
+        val merchant = ScreenPageParser.extractMerchant(
+            recommendationPageNodes, anchorIdx = 0, preferBackward = true
+        )
+        assertNotEquals("<500m", merchant)
+    }
+
+    @Test
+    fun recommendationIntegersAndSplitDecimal_areNotAmounts() {
+        assertNull(ScreenPageParser.extractAmount(recommendationPageNodes, anchorIdx = 0))
+    }
+
+    @Test
+    fun placeholderTwinAtNinetySeconds_isFoundByDaoCandidateWindow() = runBlocking {
+        val first = Transaction(
+            amountCents = 2800, type = TxType.EXPENSE, merchant = "美团（未识别商户）",
+            sourceApp = "美团", occurredAt = 1_000_000L,
+            rawText = receiptNoticeNodes.joinToString(" / "),
+        )
+        val second = first.copy(
+            id = 0, merchant = "美团", category = "餐饮", note = "美团 付款 · 招商银行信用卡(7161)",
+            occurredAt = first.occurredAt + 90_000L,
+            rawText = paymentReceiptNodes.joinToString(" / "),
+        )
+        val dao = InMemoryTwinDao()
+        assertEquals(1L, dao.insertIfNew(first))
+        assertEquals(-1L, dao.insertIfNew(second))
+        assertEquals(1, dao.rows.size)
+        assertEquals(second.note, dao.rows.single().note)
+    }
+
+    @Test
+    fun placeholderTwinIsNotHiddenByCloserSameAmountCandidates() = runBlocking {
+        val first = Transaction(
+            amountCents = 2800, type = TxType.EXPENSE, merchant = "美团（未识别商户）",
+            sourceApp = "美团", occurredAt = 1_000_000L,
+            rawText = receiptNoticeNodes.joinToString(" / "),
+        )
+        val dao = InMemoryTwinDao()
+        dao.insert(first)
+        repeat(6) { index ->
+            dao.insert(
+                Transaction(
+                    amountCents = 2800, type = TxType.EXPENSE, merchant = "其他商户$index",
+                    sourceApp = "京东", occurredAt = first.occurredAt + 80_000L + index * 1_000L,
+                )
+            )
+        }
+        val second = first.copy(
+            id = 0, merchant = "美团", note = "美团 付款 · 招商银行信用卡(7161)",
+            occurredAt = first.occurredAt + 90_000L,
+            rawText = paymentReceiptNodes.joinToString(" / "),
+        )
+
+        assertEquals(-1L, dao.insertIfNew(second))
+        assertEquals(7, dao.rows.size)
+        assertEquals(second.note, dao.rows.first { it.merchant == "美团" }.note)
+    }
+
+    @Test
+    fun distinctRealMerchantsAtTwentySeconds_remainTwoTransactions() = runBlocking {
+        val first = Transaction(
+            amountCents = 500, type = TxType.EXPENSE, merchant = "云酱酱·云南小锅米线",
+            sourceApp = "美团", occurredAt = 1_000_000L, rawText = recommendationPageNodes.joinToString(" / "),
+        )
+        val second = first.copy(
+            id = 0, merchant = "佳佳超市（麓山店）", occurredAt = first.occurredAt + 20_000L,
+            rawText = paymentReceiptNodes.joinToString(" / "),
+        )
+        val dao = InMemoryTwinDao()
+        assertFalse(TwinRules.isTwin(first, second))
+        assertEquals(1L, dao.insertIfNew(first))
+        assertEquals(2L, dao.insertIfNew(second))
+        assertEquals(2, dao.rows.size)
+    }
+
+    /** Executes TransactionDao's real insertIfNew default method with a small in-memory DAO. */
+    private class InMemoryTwinDao : TransactionDao {
+        val rows = mutableListOf<Transaction>()
+        private var nextId = 1L
+
+        override fun all(): Flow<List<Transaction>> = emptyFlow()
+        override fun between(from: Long, to: Long): Flow<List<Transaction>> = emptyFlow()
+        override fun sumByType(type: TxType, from: Long, to: Long): Flow<Long> = emptyFlow()
+        override fun groupByCategory(type: TxType, from: Long, to: Long): Flow<List<CategorySum>> = emptyFlow()
+
+        override suspend fun findDuplicate(raw: String, since: Long): Transaction? =
+            rows.firstOrNull { it.rawText == raw && it.occurredAt > since }
+
+        override suspend fun findTwinCandidates(
+            amount: Long, from: Long, to: Long, center: Long
+        ): List<Transaction> = rows
+            .filter { it.amountCents == amount && it.occurredAt in from..to }
+            .sortedBy { kotlin.math.abs(it.occurredAt - center) }
+
+        override suspend fun insert(tx: Transaction): Long {
+            val id = nextId++
+            rows += tx.copy(id = id)
+            return id
+        }
+
+        override suspend fun insertAll(list: List<Transaction>): List<Long> = list.map { insert(it) }
+        override suspend fun suspiciousIncomeMerchants(type: TxType): List<Transaction> = emptyList()
+
+        override suspend fun update(tx: Transaction) {
+            val i = rows.indexOfFirst { it.id == tx.id }
+            if (i >= 0) rows[i] = tx
+        }
+
+        override suspend fun delete(tx: Transaction) { rows.remove(tx) }
+        override suspend fun deleteById(id: Long) { rows.removeAll { it.id == id } }
+        override suspend fun frequentMerchants(limit: Int): List<String> = emptyList()
+        override suspend fun learnedCategory(merchant: String, type: TxType): String? = null
+        override suspend fun allOnce(): List<Transaction> = rows.toList()
+        override suspend fun lastTxAt(): Long? = rows.maxOfOrNull { it.occurredAt }
+        override suspend fun recentCategories(type: TxType, since: Long): List<String> = emptyList()
+    }
+}

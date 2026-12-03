@@ -21,12 +21,24 @@ object TwinRules {
     /** 两条都没有商户名时，只有「几乎同时」才敢判成同一笔 */
     const val NEAR_SIMULTANEOUS_MS = 8_000L
 
+    /** 同 App 双通道若含平台占位名/未识别商户，可在 2 分钟内补全同一笔 */
+    const val SAME_APP_PLACEHOLDER_WINDOW_MS = 120_000L
+
+    /** 平台名只是收款/下单 App 标识，不是实际商户 */
+    val PLATFORM_NAMES = setOf(
+        "美团", "美团外卖", "淘宝", "淘宝闪购", "天猫", "京东", "拼多多", "饿了么",
+        "云闪付", "微信", "支付宝",
+    )
+
     /** 纯支付通道 */
     val PAY_CHANNELS = setOf("支付宝", "微信", "云闪付")
 
-    /** 有真实商户名（不是空、不是「手动记账」、不是「XX（未识别商户）」） */
+    /** 有真实商户名（不是空、平台名、「手动记账」或「未识别商户」） */
     fun isRealMerchant(m: String): Boolean =
-        m.isNotBlank() && m != "手动记账" && !m.contains("未识别") && m !in PAY_CHANNELS
+        m.isNotBlank() && m != "手动记账" && !m.contains("未识别") && m !in PAY_CHANNELS && m !in PLATFORM_NAMES
+
+    private fun isPlaceholderMerchant(m: String): Boolean =
+        m.contains("未识别") || m in PLATFORM_NAMES
 
     private fun sameMerchantFamily(a: String, b: String): Boolean {
         if (!isRealMerchant(a) || !isRealMerchant(b)) return true
@@ -44,19 +56,43 @@ object TwinRules {
         // 收支方向不同绝不是同一笔：2 秒内「付 100」和「退 100」不能合并
         if (old.type != tx.type) return false
         val gap = abs(old.occurredAt - tx.occurredAt)
-        if (gap > TWIN_WINDOW_MS) return false
 
         if (old.sourceApp == tx.sourceApp) {
             return when {
                 gap <= SAME_MOMENT_MS -> true
+                isPlaceholderMerchant(old.merchant) || isPlaceholderMerchant(tx.merchant) ->
+                    gap <= SAME_APP_PLACEHOLDER_WINDOW_MS
+                gap > TWIN_WINDOW_MS -> false
                 // 时间稍远：只有两边商户名对得上才算同一笔（菜市场连买两把 5 元的菜要记两笔）
                 isRealMerchant(old.merchant) && isRealMerchant(tx.merchant) ->
                     sameMerchantFamily(old.merchant, tx.merchant)
                 else -> gap <= NEAR_SIMULTANEOUS_MS
             }
         }
+        if (gap > TWIN_WINDOW_MS) return false
         // 跨 App：只认「通道 + 平台」这一种组合，金额一致、30 秒内即同一笔
         return isCrossChannel(old, tx)
+    }
+
+    val PAYMENT_METHOD_MARKERS = listOf(
+        "零钱通", "零钱", "余额宝", "账户余额", "花呗", "信用卡", "储蓄卡", "银行卡", "亲情卡",
+        "数字人民币", "美团月付", "白条",
+    )
+
+    private fun informationRank(tx: Transaction): List<Int> = listOf(
+        if (isRealMerchant(tx.merchant)) 1 else 0,
+        if (tx.note.isNotBlank()) 1 else 0,
+        if (PAYMENT_METHOD_MARKERS.any { tx.note.contains(it) }) 1 else 0,
+        if (tx.merchant in PLATFORM_NAMES) 1 else 0,
+    )
+
+    private fun isMoreInformative(candidate: Transaction, current: Transaction): Boolean {
+        val a = informationRank(candidate)
+        val b = informationRank(current)
+        for (i in a.indices) {
+            if (a[i] != b[i]) return a[i] > b[i]
+        }
+        return false
     }
 
     /** 合并：信息取更全的那份，来源记成下单平台（淘宝/美团），备注里注明走的哪个通道 */
@@ -64,14 +100,21 @@ object TwinRules {
         val cross = isCrossChannel(old, tx)
         val platform = if (cross) (if (old.sourceApp in PAY_CHANNELS) tx else old) else old
         val channel = if (cross) (if (old.sourceApp in PAY_CHANNELS) old else tx).sourceApp else null
+        val preferred = if (!cross && isMoreInformative(tx, old)) tx else old
 
         val betterMerchant = isRealMerchant(tx.merchant) && !isRealMerchant(old.merchant)
         val merchant = when {
+            cross && !isRealMerchant(old.merchant) -> platform.merchant
+            !cross && preferred.merchant.isNotBlank() -> preferred.merchant
             betterMerchant -> tx.merchant
-            !isRealMerchant(old.merchant) && cross -> platform.merchant
             else -> old.merchant
         }
-        val category = if (betterMerchant) tx.category else old.category
+        val category = when {
+            cross && !isRealMerchant(old.merchant) -> platform.category
+            !cross && preferred.category.isNotBlank() -> preferred.category
+            betterMerchant -> tx.category
+            else -> old.category
+        }
         val note = listOf(old.note, tx.note, channel?.let { "经$it" } ?: "")
             .filter { it.isNotBlank() }.distinct().joinToString(" · ").take(80)
         val raw = listOf(old.rawText, tx.rawText).filter { it.isNotBlank() }.distinct()
