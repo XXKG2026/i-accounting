@@ -1,12 +1,9 @@
 package com.qinkun.accountbook.ui
 
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,16 +17,11 @@ import androidx.compose.material.icons.filled.Search
 import com.qinkun.accountbook.data.StatsCalc
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.qinkun.accountbook.MainViewModel
-import com.qinkun.accountbook.data.Period
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.data.TxType
-import java.text.SimpleDateFormat
-import java.util.*
 
 @Composable
 fun DetailScreen(
@@ -41,8 +33,8 @@ fun DetailScreen(
     val title by vm.rangeTitle.collectAsState()
     val tx by vm.transactions.collectAsState()
     val transactionsLoading by vm.transactionsLoading.collectAsState()
+    val transactionsError by vm.transactionsError.collectAsState()
     var selectedTx by remember { mutableStateOf<Transaction?>(null) }
-    val dayFmt = remember { SimpleDateFormat("M 月 d 日 EEEE", Locale.CHINA) }
 
     // v4.0：搜索 + 收支 / 来源筛选
     var query by remember { mutableStateOf("") }
@@ -61,36 +53,16 @@ fun DetailScreen(
     }
     val filtering = query.isNotBlank() || typeFilter != null || sourceFilter != null
 
-    val grouped = shown.groupBy {
-        val c = Calendar.getInstance().apply { timeInMillis = it.occurredAt }
-        c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0)
-        c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0)
-        c.timeInMillis
-    }.toSortedMap(compareByDescending { it })
+    val grouped = remember(shown) { groupTransactionDays(shown) }
 
     Column(modifier.fillMaxSize().background(AppColor.paper)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-            horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)
-        ) {
-            Period.entries.forEach { p ->
-                AppFilterChip(ps.period == p, { vm.setPeriod(p) }, { Text(p.label, fontSize = UiType.supporting) })
-            }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s8),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(onClick = { vm.shift(-1) }, modifier = Modifier.size(UiSize.touchTarget)) {
-                Icon(androidx.compose.material.icons.Icons.Filled.ChevronLeft, "上一期", tint = AppColor.inkSoft)
-            }
-            Text("$title · 明细", fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
-            IconButton(onClick = { vm.shift(1) }, modifier = Modifier.size(UiSize.touchTarget)) {
-                Icon(androidx.compose.material.icons.Icons.Filled.ChevronRight, "下一期", tint = AppColor.inkSoft)
-            }
-        }
+        PeriodNavigator(
+            state = ps,
+            title = title,
+            onPeriod = vm::setPeriod,
+            onShift = vm::shift,
+            onToday = vm::backToToday,
+        )
 
         Spacer(Modifier.height(UiSpace.s8))
         OutlinedTextField(
@@ -98,6 +70,7 @@ fun DetailScreen(
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             singleLine = true,
+            label = { Text("搜索流水", fontSize = UiType.supporting) },
             placeholder = { Text("搜索商户 / 备注 / 分类 / 金额", fontSize = UiType.supporting) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = AppColor.inkSoft) },
             trailingIcon = {
@@ -107,7 +80,7 @@ fun DetailScreen(
                     }
                 }
             },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(UiRadius.control),
         )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -127,7 +100,7 @@ fun DetailScreen(
                 }, { Text(s, fontSize = UiType.supporting) })
             }
         }
-        if (filtering && !transactionsLoading) {
+        if (filtering && !transactionsLoading && transactionsError == null) {
             val e = shown.filter { it.type == TxType.EXPENSE }.sumOf { it.amountCents }
             val i = shown.filter { it.type == TxType.INCOME }.sumOf { it.amountCents }
             Text(
@@ -143,28 +116,27 @@ fun DetailScreen(
             return@Column
         }
 
+        if (transactionsError != null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                TransactionErrorState(transactionsError.orEmpty(), vm::retryTransactions)
+            }
+            return@Column
+        }
+
         if (grouped.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        if (filtering) "没有符合条件的记录" else "这段时间还没有记录",
-                        color = AppColor.inkSoft,
-                        fontSize = UiType.body,
-                    )
-                    Spacer(Modifier.height(UiSpace.s12))
-                    Button(
-                        onClick = {
-                            if (filtering) {
-                                query = ""
-                                typeFilter = null
-                                sourceFilter = null
-                            } else onAddClick()
-                        },
-                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
-                    ) {
-                        Text(if (filtering) "清除筛选" else "记一笔", fontSize = UiType.supporting)
-                    }
-                }
+                TransactionEmptyState(
+                    title = if (filtering) "没有符合条件的记录" else "这段时间还没有记录",
+                    detail = if (filtering) "试试清除筛选，或换个关键词" else "每笔收支都会按日期整理在这里",
+                    actionLabel = if (filtering) "清除筛选" else "记一笔",
+                    onAction = {
+                        if (filtering) {
+                            query = ""
+                            typeFilter = null
+                            sourceFilter = null
+                        } else onAddClick()
+                    },
+                )
             }
             return@Column
         }
@@ -173,28 +145,33 @@ fun DetailScreen(
             Modifier.fillMaxSize().padding(horizontal = UiSpace.s16),
             contentPadding = PaddingValues(bottom = UiSpace.s24)
         ) {
-            grouped.forEach { (day, list) ->
+            grouped.forEach { group ->
+                val day = group.dayStart
+                val list = group.transactions
                 item(key = "h$day") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = UiSpace.s12, bottom = UiSpace.s8),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(dayFmt.format(Date(day)), fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
-                        val e = list.filter { it.type == TxType.EXPENSE }.sumOf { it.amountCents }
-                        val i = list.filter { it.type == TxType.INCOME }.sumOf { it.amountCents }
-                        Text(
-                            buildString {
-                                if (e > 0) append("支 ").append(String.format("%.2f", e / 100.0))
-                                if (e > 0 && i > 0) append("  ")
-                                if (i > 0) append("收 ").append(String.format("%.2f", i / 100.0))
-                            },
-                            fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers
-                        )
-                    }
+                    TransactionGroupHeader(
+                        title = transactionDayLabel(day),
+                        netCents = group.netCents,
+                        detail = "${list.size} 笔",
+                    )
                 }
                 items(list, key = { it.id }) { t ->
-                    Box(Modifier.padding(bottom = UiSpace.s8)) {
-                        TxRow(t, onClick = { selectedTx = t })
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Canvas(Modifier.width(UiSize.timelineRailWidth).fillMaxHeight()) {
+                            val x = size.width / 2f
+                            drawLine(
+                                color = AppColor.accent.copy(alpha = 0.42f),
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = UiSize.timelineStroke.toPx(),
+                            )
+                            drawCircle(
+                                color = CategoryStyle.colorFor(t.category),
+                                radius = UiSize.timelineNodeRadius.toPx(),
+                                center = Offset(x, size.height / 2f),
+                            )
+                        }
+                        TxRow(t, onClick = { selectedTx = t }, modifier = Modifier.weight(1f))
                     }
                 }
             }

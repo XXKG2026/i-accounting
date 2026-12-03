@@ -15,9 +15,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -53,6 +54,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * 所以前台恢复时若发现日期变了，就让这个计数器 +1，逼下游重算一次。
      */
     private val _dayTick = MutableStateFlow(0)
+    private val _rangeRefreshTick = MutableStateFlow(0)
     private var lastDayKey: Int = dayKey()
 
     val rangeTitle: StateFlow<String> = combine(_ps, _dayTick) { ps, _ ->
@@ -62,7 +64,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Repo.rangeTitle(Period.DAY, 0),
     )
 
-    private val rangeFlow = combine(_ps, _dayTick) { ps, _ ->
+    private val rangeFlow = combine(_ps, _dayTick, _rangeRefreshTick) { ps, _, _ ->
         // 统计走 rangeForStats：翻到 2027 这种还没到的年份时给空区间，
         // 而不是拿一整年的「未来」去问数据库
         Repo.rangeForStats(ps.period, ps.offset)
@@ -70,19 +72,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _transactionsLoading = MutableStateFlow(true)
     val transactionsLoading: StateFlow<Boolean> = _transactionsLoading.asStateFlow()
+    private val _transactionsError = MutableStateFlow<String?>(null)
+    private val _expenseError = MutableStateFlow<String?>(null)
+    private val _incomeError = MutableStateFlow<String?>(null)
+    val transactionsError: StateFlow<String?> = _transactionsError.asStateFlow()
+    private val _expenseLoading = MutableStateFlow(true)
+    private val _incomeLoading = MutableStateFlow(true)
+    val summaryError: StateFlow<String?> = combine(_expenseError, _incomeError) { expenseError, incomeError ->
+        expenseError ?: incomeError
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val summaryLoading: StateFlow<Boolean> = combine(_expenseLoading, _incomeLoading) { expenseLoading, incomeLoading ->
+        expenseLoading || incomeLoading
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     val transactions: StateFlow<List<Transaction>> = rangeFlow
-        .onEach { _transactionsLoading.value = true }
-        .flatMapLatest { (f, t) -> repo.between(f, t) }
+        .onEach {
+            _transactionsLoading.value = true
+            _transactionsError.value = null
+        }
+        .flatMapLatest { (f, t) ->
+            repo.between(f, t).catch {
+                _transactionsError.value = "流水暂时读不到，请重试"
+                emit(emptyList())
+            }
+        }
         .onEach { _transactionsLoading.value = false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    fun retryTransactions() {
+        _rangeRefreshTick.value += 1
+    }
+
     val expense: StateFlow<Long> = rangeFlow
-        .flatMapLatest { (f, t) -> repo.sumExpense(f, t) }
+        .flatMapLatest { (f, t) ->
+            repo.sumExpense(f, t)
+                .onStart {
+                    _expenseLoading.value = true
+                    _expenseError.value = null
+                }
+                .catch {
+                    _expenseError.value = "支出汇总暂时读不到，请重试"
+                    emit(0L)
+                }
+                .onEach { _expenseLoading.value = false }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     val income: StateFlow<Long> = rangeFlow
-        .flatMapLatest { (f, t) -> repo.sumIncome(f, t) }
+        .flatMapLatest { (f, t) ->
+            repo.sumIncome(f, t)
+                .onStart {
+                    _incomeLoading.value = true
+                    _incomeError.value = null
+                }
+                .catch {
+                    _incomeError.value = "收入汇总暂时读不到，请重试"
+                    emit(0L)
+                }
+                .onEach { _incomeLoading.value = false }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     val expenseByCategory: StateFlow<List<CategorySum>> = rangeFlow

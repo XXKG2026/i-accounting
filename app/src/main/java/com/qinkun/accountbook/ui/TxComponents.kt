@@ -4,22 +4,25 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.data.TxType
 import com.qinkun.accountbook.util.parseYuanInput
@@ -37,14 +40,15 @@ fun AppFilterChip(
         selected = selected,
         onClick = onClick,
         label = label,
-        modifier = modifier.heightIn(min = UiSize.touchTarget),
+        modifier = modifier.sizeIn(minWidth = UiSize.touchTarget, minHeight = UiSize.touchTarget),
+        shape = RoundedCornerShape(UiRadius.control),
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = AppColor.accentSoft,
             selectedLabelColor = AppColor.accentDeep,
             containerColor = AppColor.surface,
             labelColor = AppColor.inkSoft,
         ),
-        border = BorderStroke(1.dp, if (selected) AppColor.accent else AppColor.line),
+        border = BorderStroke(UiSize.cardOutline, if (selected) AppColor.accent else AppColor.line),
     )
 }
 
@@ -57,43 +61,145 @@ fun AppAssistChip(
     AssistChip(
         onClick = onClick,
         label = label,
-        modifier = modifier.heightIn(min = UiSize.touchTarget),
+        modifier = modifier.sizeIn(minWidth = UiSize.touchTarget, minHeight = UiSize.touchTarget),
         colors = AssistChipDefaults.assistChipColors(
             containerColor = AppColor.surface,
             labelColor = AppColor.inkSoft,
         ),
-        border = BorderStroke(1.dp, AppColor.line),
+        border = BorderStroke(UiSize.cardOutline, AppColor.line),
     )
 }
 
-/** 查询首次返回前的轻量占位，不用空列表冒充“没有记录”。 */
+/** 查询首次返回前的轻量骨架屏，不用空列表冒充“没有记录”。 */
 @Composable
 fun TransactionLoadingState(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
         verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
     ) {
-        Text("正在加载记录…", fontSize = UiType.supporting, color = AppColor.inkSoft)
+        Text("正在整理流水", fontSize = UiType.supporting, color = AppColor.inkSoft)
         repeat(3) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(UiRadius.row),
                 color = AppColor.surface,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(UiSpace.s16),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        Modifier.size(36.dp).background(AppColor.line.copy(alpha = 0.55f), CircleShape)
-                    )
+                    Box(Modifier.size(UiSize.skeletonAvatar).background(AppColor.accentSoft, CircleShape))
                     Spacer(Modifier.width(UiSpace.s12))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                        Box(Modifier.fillMaxWidth(0.5f).height(UiSpace.s12).background(AppColor.line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)))
-                        Box(Modifier.fillMaxWidth(0.72f).height(UiSpace.s8).background(AppColor.line.copy(alpha = 0.45f), RoundedCornerShape(6.dp)))
+                        Box(Modifier.fillMaxWidth(0.52f).height(UiSpace.s12).background(AppColor.line, RoundedCornerShape(UiSpace.s4)))
+                        Box(Modifier.fillMaxWidth(0.72f).height(UiSpace.s8).background(AppColor.line.copy(alpha = 0.72f), RoundedCornerShape(UiSpace.s4)))
                     }
                     Spacer(Modifier.width(UiSpace.s12))
-                    Box(Modifier.width(64.dp).height(UiSpace.s12).background(AppColor.line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)))
+                    Box(Modifier.width(UiSize.skeletonAmountWidth).height(UiSpace.s12).background(AppColor.line, RoundedCornerShape(UiSpace.s4)))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TransactionErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s12),
+        shape = RoundedCornerShape(UiRadius.card),
+        color = AppColor.expense.copy(alpha = 0.07f),
+        border = BorderStroke(UiSize.cardOutline, AppColor.expense.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s12),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("记录暂时没加载出来", fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s4))
+                Text(message, fontSize = UiType.supporting, color = AppColor.inkSoft)
+            }
+            Spacer(Modifier.width(UiSpace.s8))
+            TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = UiSize.touchTarget)) {
+                Text("重试", color = AppColor.expense, fontSize = UiType.supporting)
+            }
+        }
+    }
+}
+
+@Composable
+fun TransactionGroupHeader(
+    title: String,
+    netCents: Long,
+    detail: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = UiSpace.s8, vertical = UiSpace.s12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+        detail?.let {
+            Spacer(Modifier.width(UiSpace.s8))
+            Text(it, fontSize = UiType.supporting, color = AppColor.inkSoft)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(
+            "净额 " + (if (netCents > 0) "+" else "") + BalanceStyle.text(netCents),
+            fontSize = UiType.supporting,
+            fontWeight = FontWeight.Medium,
+            color = when {
+                netCents < 0 -> AppColor.expense
+                netCents > 0 -> AppColor.income
+                else -> AppColor.inkSoft
+            },
+            style = UiTextStyle.tabularNumbers,
+        )
+    }
+}
+
+@Composable
+fun TransactionEmptyState(
+    title: String,
+    detail: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s16),
+        shape = RoundedCornerShape(UiRadius.card),
+        color = AppColor.surface,
+        border = BorderStroke(UiSize.cardOutline, AppColor.line.copy(alpha = 0.8f)),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s24, vertical = UiSpace.s24),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Canvas(Modifier.size(UiSize.emptyIllustration)) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                drawCircle(AppColor.accentSoft, radius = size.minDimension * 0.48f, center = center)
+                drawRoundRect(
+                    color = AppColor.accentDeep.copy(alpha = 0.55f),
+                    topLeft = Offset(size.width * 0.28f, size.height * 0.34f),
+                    size = Size(size.width * 0.44f, size.height * 0.32f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.05f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.width * 0.035f),
+                )
+                drawCircle(AppColor.accentDeep, radius = size.width * 0.035f, center = Offset(size.width * 0.62f, size.height * 0.5f))
+            }
+            Spacer(Modifier.height(UiSpace.s12))
+            Text(title, fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+            Spacer(Modifier.height(UiSpace.s4))
+            Text(detail, fontSize = UiType.supporting, color = AppColor.inkSoft)
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(UiSpace.s12))
+                Button(onClick = onAction, modifier = Modifier.heightIn(min = UiSize.touchTarget)) {
+                    Text(actionLabel, fontSize = UiType.supporting)
                 }
             }
         }
@@ -124,95 +230,84 @@ fun TxRow(
     t: Transaction,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
-    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    val fmt = remember { SimpleDateFormat("HH:mm", Locale.CHINA) }
     val context = LocalContext.current
     val clipboardText = buildString {
         append(if (t.type == TxType.EXPENSE) "-" else "+")
         append(t.yuanText)
         if (t.note.isNotBlank()) append("\n").append(t.note)
     }
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = AppColor.surface,
-        modifier = Modifier.fillMaxWidth().combinedClickable(
-            onClick = onClick,
-            onLongClickLabel = "复制金额和备注",
-            onLongClick = {
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
-                    ClipData.newPlainText("记账金额和备注", clipboardText)
-                )
-                Toast.makeText(context, "已复制金额和备注", Toast.LENGTH_SHORT).show()
-                onLongClick()
-            },
-        )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = UiSize.touchTarget)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = "复制金额和备注",
+                onLongClick = {
+                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                        ClipData.newPlainText("记账金额和备注", clipboardText)
+                    )
+                    Toast.makeText(context, "已复制金额和备注", Toast.LENGTH_SHORT).show()
+                    onLongClick()
+                },
+            )
+            .padding(horizontal = UiSpace.s8, vertical = UiSpace.s12),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s12),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // v4.0：分类图标，扫一眼就知道是吃饭还是打车
-            Box(
-                Modifier
-                    .size(36.dp)
-                    .background(
-                        if (t.type == TxType.EXPENSE) AppColor.accentSoft else AppColor.income.copy(alpha = 0.12f),
-                        CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                // 手动记账的那几笔用笔图标区分开：自动采集的看 emoji，手写的看笔
-                if (t.sourceApp == "手动") {
-                    ManualPenIcon(
-                        size = 22.dp,
-                        tint = if (t.type == TxType.EXPENSE) AppColor.accentDeep else AppColor.income,
-                    )
-                } else {
-                    Text(CategoryStyle.emoji(t.category), fontSize = UiType.body)
-                }
-            }
-            Spacer(Modifier.width(UiSpace.s12))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        t.merchant.ifBlank { t.category },
-                        fontSize = UiType.body, color = AppColor.ink,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (t.sourceApp.isNotBlank()) {
-                        Spacer(Modifier.width(UiSpace.s8))
-                        Text(
-                            t.sourceApp,
-                            fontSize = UiType.supporting, color = AppColor.inkSoft,
-                            modifier = Modifier
-                                .background(AppColor.paper, RoundedCornerShape(4.dp))
-                                .padding(horizontal = UiSpace.s4, vertical = 1.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(UiSpace.s4))
+        Box(
+            Modifier
+                .width(UiSize.sourceMarkWidth)
+                .height(UiSize.sourceMarkHeight)
+                .background(
+                    SourceStyle.colorFor(t.sourceApp),
+                    RoundedCornerShape(UiSpace.s4),
+                )
+        )
+        Spacer(Modifier.width(UiSpace.s12))
+        Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth()) {
                 Text(
-                    "${t.category} · ${fmt.format(Date(t.occurredAt))}" +
-                        if (t.note.isNotBlank()) " · ${t.note}" else "",
+                    t.merchant.ifBlank { t.category },
+                    modifier = Modifier.weight(1f).alignByBaseline(),
+                    fontSize = UiType.body,
+                    color = AppColor.ink,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(UiSpace.s12))
+                Text(
+                    (if (t.type == TxType.EXPENSE) "−" else "+") + t.yuanText,
+                    modifier = Modifier.alignByBaseline(),
+                    fontSize = UiType.transactionAmount,
+                    fontWeight = FontWeight.Bold,
+                    color = if (t.type == TxType.EXPENSE) AppColor.expense else AppColor.income,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    style = UiTextStyle.tabularNumbers,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(Modifier.height(UiSpace.s4))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(UiSize.categoryDot).background(CategoryStyle.colorFor(t.category), CircleShape))
+                Spacer(Modifier.width(UiSpace.s8))
+                Text(
+                    buildString {
+                        append(t.category).append(" · ").append(fmt.format(Date(t.occurredAt)))
+                        append(" · ").append(t.sourceApp.ifBlank { "手动" })
+                        if (t.note.isNotBlank()) append(" · ").append(t.note)
+                    },
                     fontSize = UiType.supporting,
                     color = AppColor.inkSoft,
+                    style = UiTextStyle.tabularNumbers,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                (if (t.type == TxType.EXPENSE) "-" else "+") + t.yuanText,
-                modifier = Modifier.widthIn(min = 76.dp),
-                fontSize = UiType.body,
-                fontWeight = FontWeight.SemiBold,
-                color = if (t.type == TxType.EXPENSE) AppColor.expense else AppColor.income,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                style = UiTextStyle.tabularNumbers,
-                maxLines = 1,
-                softWrap = false,
-            )
         }
     }
 }
@@ -221,6 +316,7 @@ fun TxRow(
  * 详情 + 编辑 + 删除。
  * 上半部分显示原始通知，用来核对 AI 有没有认错。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TxDetailDialog(
     tx: Transaction,
@@ -255,11 +351,11 @@ fun TxDetailDialog(
             }
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 // 原始通知（核对用）
                 if (tx.rawText.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(UiRadius.tight),
                         color = AppColor.paper,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -308,13 +404,12 @@ fun TxDetailDialog(
 
                 Text("分类", fontSize = UiType.supporting, color = AppColor.inkSoft)
                 Spacer(Modifier.height(UiSpace.s8))
-                Column(verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                    cats.chunked(4).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                            row.forEach { c ->
-                                AppFilterChip(category == c, { category = c }, { Text(c, fontSize = UiType.supporting) })
-                            }
-                        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                    verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                ) {
+                    cats.forEach { c ->
+                        AppFilterChip(category == c, { category = c }, { Text(c, fontSize = UiType.supporting) })
                     }
                 }
 
@@ -333,13 +428,13 @@ fun TxDetailDialog(
                         onClick = { confirmDelete = true },
                         modifier = Modifier.fillMaxWidth().heightIn(min = UiSize.touchTarget),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColor.expense),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, AppColor.expense.copy(alpha = 0.5f))
+                        border = androidx.compose.foundation.BorderStroke(UiSize.cardOutline, AppColor.expense.copy(alpha = 0.5f))
                     ) {
                         Text("删除这笔记录", fontSize = UiType.body)
                     }
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(UiRadius.row),
                         color = AppColor.expense.copy(alpha = 0.1f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -392,4 +487,3 @@ fun TxDetailDialog(
         }
     )
 }
-
