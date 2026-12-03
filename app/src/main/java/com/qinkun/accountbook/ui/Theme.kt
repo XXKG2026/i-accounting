@@ -25,12 +25,52 @@ object UiType {
     val heading = 20.sp
     val summaryAmount = 20.sp
     val amount = 28.sp
+    val heroAmount = 34.sp
+    val transactionAmount = 17.sp
+    val sectionTitle = 18.sp
+    val decorative = 112.sp
 }
 
 object UiSize {
     val touchTarget = 48.dp
     val snackbarOffset = 72.dp
     val listBottomPadding = 88.dp
+    val categoryDot = 8.dp
+    val sourceMarkWidth = 4.dp
+    val sourceMarkHeight = 28.dp
+    val timelineRailWidth = 18.dp
+    val cardOutline = 1.dp
+    val skeletonAvatar = 36.dp
+    val skeletonAmountWidth = 64.dp
+    val emptyIllustration = 52.dp
+    val donutDiameter = 192.dp
+    val donutCenterWidth = 120.dp
+    val trendChartHeight = 104.dp
+    val trendPeakRadius = 4.dp
+    val trendPeakCoreRadius = 2.dp
+    val periodHeaderMinWidth = 344.dp
+    val timelineStroke = 1.dp
+    val timelineNodeRadius = 4.dp
+    val textureStep = 24.dp
+    val textureDotRadius = 1.1.dp
+    val fabIcon = 26.dp
+    val spinnerStroke = 2.dp
+}
+
+object UiRadius {
+    val control = 12.dp
+    val card = 18.dp
+    val hero = 24.dp
+    val row = 14.dp
+    val tight = 8.dp
+}
+
+object UiElevation {
+    val hero = 2.dp
+}
+
+object UiMotion {
+    const val pageDurationMillis = 200
 }
 
 object UiTextStyle {
@@ -50,6 +90,9 @@ object AppColor {
     val accentSoft = Color(0xFFE3ECE7)
     /** v4.0：概览卡片的深色底 */
     val accentDeep = Color(0xFF4F6F63)
+    // 深色卡片上的同族浅色，不把深红金额直接压在深绿底上。
+    val expenseOnDeep = Color(0xFFFFE6E0)
+    val incomeOnDeep = Color(0xFFD9EFE5)
 
     val palette = listOf(
         Color(0xFF7B9B8E), Color(0xFFB83B2B), Color(0xFFD8A657),
@@ -92,14 +135,7 @@ fun AppTheme(content: @Composable () -> Unit) {
     )
 }
 
-/**
- * 结余的配色：负数（赤字）要一眼看出来。
- *
- * 两处结余在两种底色上，不能共用一个红：
- *   · 统计页概览卡是深绿底（#4F6F63），砖红 #B83B2B 压在上面发暗、看不清，
- *     所以深色底用亮珊瑚红；
- *   · 首页的概览卡是白底，直接用支出的砖红即可。
- */
+/** 结余正数用深绿卡、赤字用深红卡；浅底文本接口继续供既有调用与测试使用。 */
 object BalanceStyle {
     /**
      * 赤字时概览卡的底色：深红。
@@ -118,7 +154,7 @@ object BalanceStyle {
     /** 概览卡上的字：两种底色上白字都够亮（7.61 / 5.55） */
     val onCard: Color = Color.White
 
-    /** 首页概览卡（白底）：正数墨色，赤字砖红（5.68:1） */
+    /** 浅底上的结余：正数墨色，赤字砖红（5.68:1）。 */
     fun onLight(balance: Long): Color =
         if (balance < 0) AppColor.expense else AppColor.ink
 
@@ -139,6 +175,22 @@ object CategoryStyle {
 
     fun emoji(category: String): String = EMOJI[category] ?: "📝"
 
-    /** 按列表位置取色：饼图和下面的排行用同一个下标，颜色一一对应 */
-    fun colorAt(index: Int): Color = AppColor.palette[index % AppColor.palette.size]
+    /** 按列表位置取色：非分类维度的图表和排行保持同色。 */
+    fun colorAt(index: Int): Color = AppColor.palette[index.mod(AppColor.palette.size)]
+
+    /** 同一分类在首页流水、统计图例和排行中保持稳定颜色。 */
+    fun colorFor(category: String): Color =
+        colorAt(Math.floorMod(category.hashCode(), AppColor.palette.size))
+}
+
+/** 来源使用统一细竖条，来源全名仍在副信息里可读。 */
+object SourceStyle {
+    fun colorFor(source: String): Color = when (source) {
+        "微信" -> AppColor.income
+        "支付宝" -> AppColor.palette[3]
+        "美团", "美团外卖" -> AppColor.palette[2]
+        "淘宝", "天猫", "京东", "拼多多", "饿了么" ->
+            CategoryStyle.colorAt(Math.floorMod(source.hashCode(), AppColor.palette.size))
+        else -> AppColor.accent
+    }
 }

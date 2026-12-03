@@ -2,12 +2,15 @@ package com.qinkun.accountbook
 
 import android.content.Intent
 import android.os.Bundle
-import android.content.Context
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -21,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,14 +33,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.qinkun.accountbook.ui.DetailScreen
 import com.qinkun.accountbook.ui.HomeScreen
 import com.qinkun.accountbook.ui.SettingsScreen
 import com.qinkun.accountbook.ui.StatsScreen
 import com.qinkun.accountbook.ui.AppTheme
+import com.qinkun.accountbook.ui.UiMotion
+import com.qinkun.accountbook.ui.LocalUiAnimationsEnabled
+import com.qinkun.accountbook.ui.rememberUiAnimationsEnabled
 
 class MainActivity : ComponentActivity() {
 
@@ -81,11 +85,7 @@ fun AppRoot(vm: MainViewModel, openAdd: MutableState<Boolean> = mutableStateOf(f
         Tab("设置", Icons.Filled.Settings),
     )
     var idx by remember { mutableIntStateOf(0) }
-    val context = LocalContext.current
-    var motionEnabled by remember(context) { mutableStateOf(animationsEnabled(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        motionEnabled = animationsEnabled(context)
-    }
+    val motionEnabled = rememberUiAnimationsEnabled()
     val openManualEntry = {
         idx = 0
         openAdd.value = true
@@ -113,22 +113,21 @@ fun AppRoot(vm: MainViewModel, openAdd: MutableState<Boolean> = mutableStateOf(f
                 else -> SettingsScreen(m)
             }
         }
-        if (motionEnabled) {
-            Crossfade(
-                targetState = idx,
-                animationSpec = tween(durationMillis = 150),
-                label = "页面切换",
-            ) { tabIndex -> renderTab(tabIndex) }
-        } else {
-            renderTab(idx)
+        CompositionLocalProvider(LocalUiAnimationsEnabled provides motionEnabled) {
+            if (motionEnabled) {
+                AnimatedContent(
+                    targetState = idx,
+                    transitionSpec = {
+                        (fadeIn(tween(UiMotion.pageDurationMillis)) +
+                            slideInVertically(tween(UiMotion.pageDurationMillis)) { it / 40 }) togetherWith
+                            (fadeOut(tween(UiMotion.pageDurationMillis)) +
+                                slideOutVertically(tween(UiMotion.pageDurationMillis)) { -it / 48 })
+                    },
+                    label = "页面切换",
+                ) { tabIndex -> renderTab(tabIndex) }
+            } else {
+                renderTab(idx)
+            }
         }
     }
 }
-
-private fun animationsEnabled(context: Context): Boolean = runCatching {
-    Settings.Global.getFloat(
-        context.contentResolver,
-        Settings.Global.ANIMATOR_DURATION_SCALE,
-        1f,
-    ) != 0f
-}.getOrDefault(true)

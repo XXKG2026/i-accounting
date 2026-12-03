@@ -1,6 +1,14 @@
 package com.qinkun.accountbook.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -8,9 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,11 +31,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.repeatOnLifecycle
 import com.qinkun.accountbook.service.PaymentWatcher
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import com.qinkun.accountbook.MainViewModel
-import com.qinkun.accountbook.data.Period
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.data.TxType
 import com.qinkun.accountbook.util.parseYuanInput
@@ -41,12 +43,17 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
     val title by vm.rangeTitle.collectAsState()
     val tx by vm.transactions.collectAsState()
     val transactionsLoading by vm.transactionsLoading.collectAsState()
+    val transactionsError by vm.transactionsError.collectAsState()
+    val summaryLoading by vm.summaryLoading.collectAsState()
+    val summaryError by vm.summaryError.collectAsState()
     val expense by vm.expense.collectAsState()
     val income by vm.income.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val pendingPay by PaymentWatcher.pending.collectAsState()
+    val grouped = remember(tx) { groupTransactionDays(tx) }
 
     // 从「付款提醒」通知点进来时，自动弹出记一笔
     LaunchedEffect(openAdd?.value) {
@@ -73,165 +80,144 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
     }
 
     Box(modifier.fillMaxSize().background(AppColor.paper)) {
-        Column(Modifier.fillMaxSize()) {
-            // ---- 失效提醒 ----
-            if (!autoOk) {
-                Surface(
-                    Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-                    shape = RoundedCornerShape(10.dp),
-                    color = AppColor.expense.copy(alpha = 0.12f)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(UiSpace.s12),
-                        verticalAlignment = Alignment.CenterVertically
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = UiSize.listBottomPadding),
+        ) {
+            item(key = "permission") {
+                if (!autoOk) {
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+                        shape = RoundedCornerShape(UiRadius.row),
+                        color = AppColor.expense.copy(alpha = 0.12f)
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("自动记账已失效", fontSize = UiType.supporting,
-                                fontWeight = FontWeight.SemiBold, color = AppColor.expense)
-                            Text("通知读取权限被关了，这段时间的账没记上", fontSize = UiType.supporting,
-                                color = AppColor.inkSoft)
-                        }
-                        TextButton(
-                            modifier = Modifier.heightIn(min = UiSize.touchTarget),onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
+                        Row(
+                            Modifier.fillMaxWidth().padding(UiSpace.s12),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("自动记账已失效", fontSize = UiType.supporting,
+                                    fontWeight = FontWeight.SemiBold, color = AppColor.expense)
+                                Text("通知读取权限被关了，这段时间的账没记上", fontSize = UiType.supporting,
+                                    color = AppColor.inkSoft)
                             }
-                        }) { Text("去修复", fontSize = UiType.supporting, color = AppColor.expense) }
+                            TextButton(
+                                modifier = Modifier.heightIn(min = UiSize.touchTarget),onClick = {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }) { Text("去修复", fontSize = UiType.supporting, color = AppColor.expense) }
+                        }
                     }
                 }
             }
-
-            // ---- 付款待确认（安静模式：不弹通知，只在这里提示）----
-            val pendingPay by PaymentWatcher.pending.collectAsState()
-            pendingPay?.takeIf { PaymentWatcher.isPendingFresh(it) }?.let { pp ->
-                Surface(
-                    Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-                    shape = RoundedCornerShape(10.dp),
-                    color = AppColor.accent.copy(alpha = 0.12f)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(UiSpace.s12),
-                        verticalAlignment = Alignment.CenterVertically
+            item(key = "pending_payment") {
+                pendingPay?.takeIf { PaymentWatcher.isPendingFresh(it) }?.let { pp ->
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+                        shape = RoundedCornerShape(UiRadius.row),
+                        color = AppColor.accent.copy(alpha = 0.12f)
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("${pp.app}里好像有一笔没记上", fontSize = UiType.supporting,
-                                fontWeight = FontWeight.Medium, color = AppColor.ink)
-                            Text("这类付款不发通知，猜的，不是就点「没有」", fontSize = UiType.supporting,
-                                color = AppColor.inkSoft)
+                        Row(
+                            Modifier.fillMaxWidth().padding(UiSpace.s12),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${pp.app}里好像有一笔没记上", fontSize = UiType.supporting,
+                                    fontWeight = FontWeight.Medium, color = AppColor.ink)
+                                Text("这类付款不发通知，猜的，不是就点「没有」", fontSize = UiType.supporting,
+                                    color = AppColor.inkSoft)
+                            }
+                            TextButton(
+                                modifier = Modifier.heightIn(min = UiSize.touchTarget),onClick = { PaymentWatcher.clearPending(ctx) }) {
+                                Text("没有", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                            }
+                            Spacer(Modifier.width(UiSpace.s8))
+                            TextButton(
+                                modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                                onClick = {
+                                    PaymentWatcher.clearPending(ctx)
+                                    showAdd = true
+                                },
+                            ) { Text("记一笔", fontSize = UiType.supporting, color = AppColor.accentDeep) }
                         }
-                        TextButton(
-                            modifier = Modifier.heightIn(min = UiSize.touchTarget),onClick = { PaymentWatcher.clearPending(ctx) }) {
-                            Text("没有", fontSize = UiType.supporting, color = AppColor.inkSoft)
-                        }
-                        Spacer(Modifier.width(UiSpace.s8))
-                        TextButton(
-                            modifier = Modifier.heightIn(min = UiSize.touchTarget),
-                            onClick = {
-                                PaymentWatcher.clearPending(ctx)
-                                showAdd = true
-                            },
-                        ) { Text("记一笔", fontSize = UiType.supporting, color = AppColor.accent) }
                     }
                 }
             }
+            item(key = "period") {
+                PeriodNavigator(
+                    state = ps,
+                    title = title,
+                    onPeriod = vm::setPeriod,
+                    onShift = vm::shift,
+                    onToday = vm::backToToday,
+                )
+            }
+            item(key = "balance") {
+                HomeBalanceCard(
+                    expense = expense,
+                    income = income,
+                    balance = income - expense,
+                    unavailable = transactionsLoading || summaryLoading || transactionsError != null || summaryError != null,
+                    statusMessage = if (transactionsError != null || summaryError != null) "汇总暂不可用，请在下方重试" else "正在整理本期收支",
+                    expenseCount = tx.count { it.type == TxType.EXPENSE },
+                    incomeCount = tx.count { it.type == TxType.INCOME },
+                    modifier = Modifier.padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+                )
+            }
+            if (transactionsError == null && summaryError != null) {
+                item(key = "summary_error") {
+                    TransactionErrorState(summaryError.orEmpty(), vm::retryTransactions)
+                }
+            }
+            item(key = "ledger_title") {
+                Column(Modifier.padding(horizontal = UiSpace.s24, vertical = UiSpace.s12)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("本期流水", fontSize = UiType.sectionTitle, fontWeight = FontWeight.Bold, color = AppColor.ink)
+                        Spacer(Modifier.weight(1f))
+                        if (!transactionsLoading && transactionsError == null) {
+                            Text("${tx.size} 笔", fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
+                        }
+                    }
+                    Spacer(Modifier.height(UiSpace.s4))
+                    Text("点开修改或删除 · 长按复制金额和备注", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                }
+            }
 
-            // 周期切换
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-                horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)
-            ) {
-                Period.entries.forEach { p ->
-                    AppFilterChip(
-                        selected = ps.period == p,
-                        onClick = { vm.setPeriod(p) },
-                        label = { Text(p.label, fontSize = UiType.supporting) }
+            when {
+                transactionsLoading -> item(key = "loading") { TransactionLoadingState() }
+                transactionsError != null -> item(key = "error") {
+                    TransactionErrorState(transactionsError.orEmpty(), vm::retryTransactions)
+                }
+                tx.isEmpty() -> item(key = "empty") {
+                    TransactionEmptyState(
+                        title = "这段时间没有记录",
+                        detail = "授权后会自动记录，也可以手动补一笔",
+                        actionLabel = "记一笔",
+                        onAction = { showAdd = true },
                     )
                 }
-                // 翻到别的日期后才有意义，平时不占地方
-                if (ps.period != Period.DAY || ps.offset != 0) {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
-                        onClick = { vm.backToToday() },
-                        contentPadding = PaddingValues(horizontal = UiSpace.s12, vertical = 0.dp)
-                    ) {
-                        Text("回今天", fontSize = UiType.supporting, color = AppColor.accent)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(UiSpace.s8))
-
-            // 区间标题 + 前后翻
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = UiSpace.s8),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = { vm.shift(-1) }, modifier = Modifier.size(UiSize.touchTarget)) {
-                    Icon(Icons.Filled.ChevronLeft, "上一期", tint = AppColor.inkSoft)
-                }
-                Text(title, fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
-                IconButton(onClick = { vm.shift(1) }, modifier = Modifier.size(UiSize.touchTarget)) {
-                    Icon(Icons.Filled.ChevronRight, "下一期", tint = AppColor.inkSoft)
-                }
-            }
-
-            Spacer(Modifier.height(UiSpace.s8))
-
-            // 三张汇总卡
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-                horizontalArrangement = Arrangement.spacedBy(UiSpace.s12)
-            ) {
-                SummaryCard("支出", expense, AppColor.expense, Modifier.weight(1f))
-                SummaryCard("收入", income, AppColor.income, Modifier.weight(1f))
-                // 赤字标红：负数结余和正数一个颜色，扫一眼分不出来
-                SummaryCard(
-                    "结余", income - expense,
-                    BalanceStyle.onLight(income - expense),
-                    Modifier.weight(1f),
-                )
-            }
-
-            if (!transactionsLoading) {
-                Text(
-                    "共 ${tx.size} 笔 · 点开可修改删除，长按复制金额和备注",
-                    Modifier.padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
-                    fontSize = UiType.supporting,
-                    color = AppColor.inkSoft,
-                    style = UiTextStyle.tabularNumbers,
-                )
-            }
-
-            if (transactionsLoading) {
-                TransactionLoadingState(Modifier.weight(1f))
-            } else if (tx.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("这段时间没有记录", color = AppColor.inkSoft, fontSize = UiType.body)
-                        Spacer(Modifier.height(UiSpace.s8))
-                        Text("授权通知读取后会自动记账", color = AppColor.inkSoft, fontSize = UiType.supporting)
-                        Spacer(Modifier.height(UiSpace.s16))
-                        Button(onClick = { showAdd = true }, modifier = Modifier.heightIn(min = UiSize.touchTarget)) {
-                            Text("记一笔", fontSize = UiType.supporting)
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    Modifier.fillMaxSize().padding(horizontal = UiSpace.s16),
-                    verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
-                    contentPadding = PaddingValues(bottom = UiSize.listBottomPadding)
-                ) {
-                    items(tx, key = { it.id }) { t ->
-                        TxRow(
-                            t,
-                            onClick = { selectedTx = t },
+                else -> grouped.forEach { group ->
+                    item(key = "home_day_${group.dayStart}") {
+                        TransactionGroupHeader(
+                            title = transactionDayLabel(group.dayStart),
+                            netCents = group.netCents,
+                            detail = "${group.transactions.size} 笔",
+                            modifier = Modifier.padding(horizontal = UiSpace.s16),
                         )
+                    }
+                    items(group.transactions, key = { it.id }) { transaction ->
+                        Column(Modifier.padding(horizontal = UiSpace.s16)) {
+                            TxRow(transaction, onClick = { selectedTx = transaction })
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = UiSpace.s24),
+                                thickness = UiSize.cardOutline,
+                                color = AppColor.line.copy(alpha = 0.7f),
+                            )
+                        }
                     }
                 }
             }
@@ -245,7 +231,7 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
                 .semantics { contentDescription = "记一笔" },
             containerColor = AppColor.ink,
         ) {
-            ManualPenIcon(size = 26.dp, tint = AppColor.surface)
+            ManualPenIcon(size = UiSize.fabIcon, tint = AppColor.surface)
         }
         SnackbarHost(
             hostState = snackbarHostState,
@@ -292,24 +278,121 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
 }
 
 @Composable
-private fun SummaryCard(label: String, cents: Long, color: androidx.compose.ui.graphics.Color, modifier: Modifier) {
-    Surface(modifier, shape = RoundedCornerShape(12.dp), color = AppColor.surface) {
-        Column(Modifier.padding(vertical = UiSpace.s16, horizontal = UiSpace.s12)) {
-            Text(label, fontSize = UiType.supporting, color = AppColor.inkSoft)
+private fun HomeBalanceCard(
+    expense: Long,
+    income: Long,
+    balance: Long,
+    unavailable: Boolean,
+    statusMessage: String,
+    expenseCount: Int,
+    incomeCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(UiRadius.hero)
+    val cardColor = BalanceStyle.cardBg(if (unavailable) 0L else balance)
+    val safeExpense = if (unavailable) 0L else expense.coerceAtLeast(0)
+    val safeIncome = if (unavailable) 0L else income.coerceAtLeast(0)
+    val total = safeExpense.toDouble() + safeIncome.toDouble()
+    val expenseShare = if (total > 0.0) (safeExpense / total).toFloat() else 0f
+    Box(
+        modifier.fillMaxWidth().shadow(UiElevation.hero, shape).clip(shape)
+            .background(Brush.verticalGradient(listOf(
+                lerp(cardColor, AppColor.ink, 0.08f),
+                lerp(cardColor, AppColor.ink, 0.22f),
+            ))),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val step = UiSize.textureStep.toPx()
+            var y = step / 2f
+            while (y < size.height) {
+                var x = step / 2f
+                while (x < size.width) {
+                    drawCircle(Color.White.copy(alpha = 0.035f), radius = UiSize.textureDotRadius.toPx(), center = androidx.compose.ui.geometry.Offset(x, y))
+                    x += step
+                }
+                y += step
+            }
+        }
+        Text(
+            "¥",
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = UiSpace.s16, bottom = UiSpace.s8).clearAndSetSemantics {},
+            fontSize = UiType.decorative,
+            fontWeight = FontWeight.Bold,
+            color = AppColor.ink.copy(alpha = 0.14f),
+        )
+        Column(Modifier.fillMaxWidth().padding(horizontal = UiSpace.s24, vertical = UiSpace.s24)) {
+            Text("结余", fontSize = UiType.supporting, color = Color.White.copy(alpha = 0.92f))
+            Spacer(Modifier.height(UiSpace.s4))
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (!unavailable && balance < 0) "−¥" else "¥", fontSize = UiType.sectionTitle, fontWeight = FontWeight.Medium, color = BalanceStyle.onCard)
+                Spacer(Modifier.width(UiSpace.s4))
+                Text(
+                    if (unavailable) "—" else String.format("%.2f", kotlin.math.abs(balance) / 100.0),
+                    fontSize = UiType.heroAmount,
+                    fontWeight = FontWeight.Bold,
+                    color = BalanceStyle.onCard,
+                    style = UiTextStyle.tabularNumbers,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Spacer(Modifier.height(UiSpace.s24))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpace.s16)) {
+                BalanceMetric("支出", expense, expenseCount, AppColor.expenseOnDeep, unavailable, Modifier.weight(1f))
+                BalanceMetric("收入", income, incomeCount, AppColor.incomeOnDeep, unavailable, Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(UiSpace.s12))
+            Canvas(Modifier.fillMaxWidth().height(UiSpace.s8)) {
+                val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+                drawRoundRect(Color.White.copy(alpha = 0.2f), cornerRadius = radius)
+                if (total > 0.0) {
+                    val expenseWidth = size.width * expenseShare
+                    if (expenseWidth > 0f) drawRoundRect(AppColor.expenseOnDeep, size = androidx.compose.ui.geometry.Size(expenseWidth, size.height), cornerRadius = radius)
+                    val incomeWidth = size.width - expenseWidth
+                    if (incomeWidth > 0f) drawRoundRect(AppColor.incomeOnDeep, topLeft = androidx.compose.ui.geometry.Offset(expenseWidth, 0f), size = androidx.compose.ui.geometry.Size(incomeWidth, size.height), cornerRadius = radius)
+                }
+            }
             Spacer(Modifier.height(UiSpace.s8))
             Text(
-                String.format("%.2f", cents / 100.0),
-                fontSize = UiType.summaryAmount,
-                fontWeight = FontWeight.Bold,
-                color = color,
+                when {
+                    unavailable -> statusMessage
+                    total > 0.0 -> "支出 ${(expenseShare * 100).toInt()}% · 收入 ${100 - (expenseShare * 100).toInt()}%"
+                    else -> "记录第一笔后，收支占比会显示在这里"
+                },
+                fontSize = UiType.supporting,
+                color = Color.White.copy(alpha = 0.92f),
                 style = UiTextStyle.tabularNumbers,
-                maxLines = 1,
-                softWrap = false,
             )
         }
     }
 }
 
+@Composable
+private fun BalanceMetric(
+    label: String,
+    cents: Long,
+    count: Int,
+    color: Color,
+    unavailable: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.horizontalScroll(rememberScrollState())) {
+        Text(label, fontSize = UiType.supporting, color = Color.White.copy(alpha = 0.92f))
+        Spacer(Modifier.height(UiSpace.s4))
+        Text(
+            if (unavailable) "—" else String.format("%.2f", cents / 100.0),
+            fontSize = UiType.heading,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            style = UiTextStyle.tabularNumbers,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(if (unavailable) "— 笔" else "$count 笔", fontSize = UiType.supporting, color = Color.White.copy(alpha = 0.92f), style = UiTextStyle.tabularNumbers)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddDialog(
     frequentMerchants: List<String> = emptyList(),
@@ -362,7 +445,7 @@ private fun AddDialog(
                     label = { Text("金额（元）") },
                     textStyle = UiTextStyle.tabularNumbers,
                     isError = amountError,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardOptions = KeyboardOptions(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
                     ),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
@@ -377,16 +460,15 @@ private fun AddDialog(
                     Spacer(Modifier.height(UiSpace.s8))
                     Text("常用", fontSize = UiType.supporting, color = AppColor.inkSoft)
                     Spacer(Modifier.height(UiSpace.s4))
-                    Column(verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                        frequentMerchants.take(8).chunked(4).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                                row.forEach { m ->
-                                    AppAssistChip(
-                                        onClick = { merchant = m },
-                                        label = { Text(m.take(8), fontSize = UiType.supporting) }
-                                    )
-                                }
-                            }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                        verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                    ) {
+                        frequentMerchants.take(8).forEach { m ->
+                            AppAssistChip(
+                                onClick = { merchant = m },
+                                label = { Text(m.take(8), fontSize = UiType.supporting) },
+                            )
                         }
                     }
                 }
@@ -400,13 +482,12 @@ private fun AddDialog(
 
                 Text("分类", fontSize = UiType.supporting, color = AppColor.inkSoft)
                 Spacer(Modifier.height(UiSpace.s8))
-                Column(verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                    cats.chunked(4).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
-                            row.forEach { c ->
-                                AppFilterChip(category == c, { category = c }, { Text(c, fontSize = UiType.supporting) })
-                            }
-                        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                    verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
+                ) {
+                    cats.forEach { c ->
+                        AppFilterChip(category == c, { category = c }, { Text(c, fontSize = UiType.supporting) })
                     }
                 }
                 Spacer(Modifier.height(UiSpace.s8))
@@ -432,12 +513,14 @@ private fun AddDialog(
                 }
             }, modifier = Modifier.heightIn(min = UiSize.touchTarget)) {
                 if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(UiSpace.s16),
-                        strokeWidth = 2.dp,
-                        color = AppColor.accentDeep,
-                    )
-                    Spacer(Modifier.width(UiSpace.s8))
+                    if (LocalUiAnimationsEnabled.current) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(UiSpace.s16),
+                            strokeWidth = UiSize.spinnerStroke,
+                            color = AppColor.accentDeep,
+                        )
+                        Spacer(Modifier.width(UiSpace.s8))
+                    }
                     Text("正在保存…", fontWeight = FontWeight.SemiBold)
                 } else {
                     Text("保存", fontWeight = FontWeight.SemiBold)
