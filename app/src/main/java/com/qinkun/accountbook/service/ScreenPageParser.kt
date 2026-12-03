@@ -49,14 +49,27 @@ object ScreenPageParser {
 
     private val ANCHORS_COMMON = listOf("支付成功", "付款成功", "交易成功", "下单成功", "订单支付成功")
 
-    /** 美团付款页必须同时含有回执字段；推荐流信号多时整页静默跳过 */
-    private val MEITUAN_RECEIPT_FEATURES = listOf("支付方式", "实付", "本单", "交易单号", "订单号", "付款成功")
+    /**
+     * 美团付款页必须同时含有回执字段，否则很可能是「首页/推荐流」被当成付款页。
+     *
+     * 「付款成功」不在此列 —— 它本身就在 ANCHORS_COMMON 里，放进来等于把闸门架空。
+     * 补充通道：页面上有「¥12.34」这种显式金额节点也算回执特征（极简付款页只有金额没有支付方式）。
+     */
+    private val MEITUAN_RECEIPT_FEATURES = listOf("支付方式", "实付", "本单", "交易单号", "订单号")
+
+    /**
+     * 推荐流特征。命中越多越像「付款页 + 首页推荐流」的混合页。
+     *
+     * 阈值取 3：单店名里带「团购」、订单页里带「预计 18:30 送达」这类正常文案只算 1–2 条，
+     * 不能因此把真实回执页丢掉（漏记）。
+     */
     private val MEITUAN_FEED_FEATURES = listOf(
         Regex("团购"), Regex("闪购"), Regex("月售"), Regex("半年售"), Regex("回头客"),
-        Regex("热销"), Regex("第.*件价"), Regex("折"), Regex("预计.*送达"),
+        Regex("热销"), Regex("第.*件价"), Regex("预计.*送达"),
         Regex("^<?\\d+(?:\\.\\d+)?\\s*(?:m|km)$", RegexOption.IGNORE_CASE),
         Regex("首页"), Regex("外卖福利"),
     )
+    private const val MEITUAN_FEED_THRESHOLD = 3
 
     /** 「已支付」太泛（订单列表里一排都是），只在微信/支付宝的结果页里认 */
     private val ANCHORS_PAY_ONLY = listOf("已支付", "已付款")
@@ -94,7 +107,7 @@ object ScreenPageParser {
 
     private fun hasRecommendationFeed(pkg: String, nodes: List<String>): Boolean =
         pkg.startsWith(MEITUAN_PACKAGE_PREFIX) &&
-            MEITUAN_FEED_FEATURES.count { feature -> nodes.any(feature::containsMatchIn) } >= 2
+            MEITUAN_FEED_FEATURES.count { feature -> nodes.any(feature::containsMatchIn) } >= MEITUAN_FEED_THRESHOLD
 
     /** 页面像不像结果页（不管能不能解析出金额） */
     fun isResultPage(pkg: String, nodes: List<String>): Boolean =
@@ -108,8 +121,10 @@ object ScreenPageParser {
         if (nodes.none { n -> anchors.any { n.contains(it) } }) return "没有支付成功字样"
         if (RESULT_HINTS.none { joined.contains(it) }) return "没有结果页特征"
         HARD_BLOCK.firstOrNull { joined.contains(it) }?.let { return "像账单/订单列表/聊天（$it）" }
+        // 美团页：既没有回执字段、也没有「¥12.34」这种显式金额 → 基本是首页/推荐流，静默放过
         if (pkg.startsWith(MEITUAN_PACKAGE_PREFIX) &&
-            MEITUAN_RECEIPT_FEATURES.none { marker -> nodes.any { it.contains(marker) } }
+            MEITUAN_RECEIPT_FEATURES.none { marker -> nodes.any { it.contains(marker) } } &&
+            nodes.none { EXPLICIT_AMOUNT_NODE.matches(it.trim()) }
         ) return "缺少美团付款回执特征"
         val strong = nodes.any { it.trim() in STRONG_BUTTONS }
         if (!strong) SOFT_BLOCK.firstOrNull { joined.contains(it) }?.let { return "像账单/文章（$it）" }

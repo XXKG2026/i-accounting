@@ -58,12 +58,18 @@ object TwinRules {
         val gap = abs(old.occurredAt - tx.occurredAt)
 
         if (old.sourceApp == tx.sourceApp) {
+            val oldPlaceholder = isPlaceholderMerchant(old.merchant)
+            val txPlaceholder = isPlaceholderMerchant(tx.merchant)
             return when {
                 gap <= SAME_MOMENT_MS -> true
-                isPlaceholderMerchant(old.merchant) || isPlaceholderMerchant(tx.merchant) ->
-                    gap <= SAME_APP_PLACEHOLDER_WINDOW_MS
+                // ① 双方都是占位名（「美团」「美团（未识别商户）」）：只有同一笔的两个通道才会这样，
+                //    2 分钟内一律算同一笔。这条专治「回执 11:18:53 + 付款页 11:19:02」那种 9.8 秒落两条。
+                oldPlaceholder && txPlaceholder -> gap <= SAME_APP_PLACEHOLDER_WINDOW_MS
                 gap > TWIN_WINDOW_MS -> false
-                // 时间稍远：只有两边商户名对得上才算同一笔（菜市场连买两把 5 元的菜要记两笔）
+                // ② 一方真商户、一方占位名：只在正常双通道间隔（30 秒）内合并。
+                //    超过 30 秒可能是「刚在 A 店付了 28，一分钟后又给美团付 28」→ 那是两笔，不能并。
+                oldPlaceholder || txPlaceholder -> true
+                // ③ 两个真商户名：名字对得上才算同一笔（菜市场连买两把 5 元的菜要记两笔）
                 isRealMerchant(old.merchant) && isRealMerchant(tx.merchant) ->
                     sameMerchantFamily(old.merchant, tx.merchant)
                 else -> gap <= NEAR_SIMULTANEOUS_MS
