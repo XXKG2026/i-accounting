@@ -12,7 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,10 +55,15 @@ private fun fmtYuan(cents: Long): String = String.format("%.2f", cents / 100.0)
  * 小屏手机上几乎看不到排行。
  */
 @Composable
-fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun StatsScreen(
+    vm: MainViewModel,
+    modifier: Modifier = Modifier,
+    onAddClick: () -> Unit = {},
+) {
     val ps by vm.periodState.collectAsState()
     val title by vm.rangeTitle.collectAsState()
     val tx by vm.transactions.collectAsState()
+    val transactionsLoading by vm.transactionsLoading.collectAsState()
     // 整期合计来自数据库聚合，和首页口径一致
     val totalExpense by vm.expense.collectAsState()
     val totalIncome by vm.income.collectAsState()
@@ -91,29 +96,29 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
     LazyColumn(
         modifier.fillMaxSize().background(AppColor.paper),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(bottom = UiSpace.s32),
     ) {
         // ---- 周期切换 + 翻页 ----
         item(key = "period") {
             Column {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+                    horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)
                 ) {
                     Period.entries.forEach { p ->
-                        FilterChip(ps.period == p, { vm.setPeriod(p) }, { Text(p.label, fontSize = 12.sp) })
+                        AppFilterChip(ps.period == p, { vm.setPeriod(p) }, { Text(p.label, fontSize = UiType.supporting) })
                     }
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = UiSpace.s8),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = { vm.shift(-1) }) {
+                    IconButton(onClick = { vm.shift(-1) }, modifier = Modifier.size(UiSize.touchTarget)) {
                         Icon(Icons.Filled.ChevronLeft, "上一期", tint = AppColor.inkSoft)
                     }
-                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
-                    IconButton(onClick = { vm.shift(1) }) {
+                    Text(title, fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
+                    IconButton(onClick = { vm.shift(1) }, modifier = Modifier.size(UiSize.touchTarget)) {
                         Icon(Icons.Filled.ChevronRight, "下一期", tint = AppColor.inkSoft)
                     }
                 }
@@ -123,20 +128,22 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         // ---- 概览卡 ----
         item(key = "overview") {
             Surface(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
                 shape = RoundedCornerShape(18.dp),
                 // 赤字整卡转深红：深绿底上放红字看不清（2.4:1），换底才够醒目
                 color = BalanceStyle.cardBg(balance),
             ) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                    Text("结余", fontSize = 12.sp, color = Color.White.copy(alpha = 0.75f))
-                    Spacer(Modifier.height(2.dp))
+                Column(Modifier.padding(horizontal = UiSpace.s16, vertical = UiSpace.s16)) {
+                    Text("结余", fontSize = UiType.supporting, color = AppColor.surface.copy(alpha = 0.75f))
+                    Spacer(Modifier.height(UiSpace.s4))
                     Text(
                         BalanceStyle.text(balance),
-                        fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                        fontSize = UiType.amount,
+                        fontWeight = FontWeight.Bold,
                         color = BalanceStyle.onCard,
+                        style = UiTextStyle.tabularNumbers,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(UiSpace.s12))
                     Row(Modifier.fillMaxWidth()) {
                         OverviewNum("支出", fmtYuan(totalExpense), "$expCount 笔", Modifier.weight(1f))
                         OverviewNum("收入", fmtYuan(totalIncome), "$incCount 笔", Modifier.weight(1f))
@@ -153,17 +160,18 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         // ---- 收支 + 维度切换 ----
         item(key = "switch") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(showExpense, { showExpense = true }, { Text("支出", fontSize = 12.sp) })
-                    FilterChip(!showExpense, { showExpense = false }, { Text("收入", fontSize = 12.sp) })
+            Column(Modifier.padding(horizontal = UiSpace.s16, vertical = UiSpace.s8)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
+                    AppFilterChip(showExpense, { showExpense = true }, { Text("支出", fontSize = UiType.supporting) })
+                    AppFilterChip(!showExpense, { showExpense = false }, { Text("收入", fontSize = UiType.supporting) })
                 }
+                Spacer(Modifier.height(UiSpace.s8))
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(UiSpace.s8),
                 ) {
                     StatsDim.entries.forEach { d ->
-                        FilterChip(dim == d, { dim = d }, { Text("按" + d.label, fontSize = 12.sp) })
+                        AppFilterChip(dim == d, { dim = d }, { Text("按" + d.label, fontSize = UiType.supporting) })
                     }
                 }
             }
@@ -173,22 +181,32 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         item(key = "trend") {
             Card16 {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label + "趋势", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+                    Text(label + "趋势", fontSize = UiType.supporting, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
                     Spacer(Modifier.weight(1f))
                     val peak = trend.maxOfOrNull { if (showExpense) it.expense else it.income } ?: 0L
-                    if (peak > 0) Text("峰值 " + fmtYuan(peak), fontSize = 11.sp, color = AppColor.inkSoft)
+                    if (peak > 0) Text("峰值 " + fmtYuan(peak), fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(UiSpace.s12))
                 TrendBars(trend.map { if (showExpense) it.expense else it.income }, typeColor)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(UiSpace.s4))
                 TrendLabels(trend.map { it.label })
             }
         }
 
         if (groups.isEmpty()) {
-            item(key = "empty") {
-                Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
-                    Text("这段时间没有" + label + "记录", color = AppColor.inkSoft, fontSize = 14.sp)
+            item(key = if (transactionsLoading) "loading" else "empty") {
+                if (transactionsLoading) {
+                    TransactionLoadingState(Modifier.fillMaxWidth())
+                } else {
+                    Box(Modifier.fillMaxWidth().padding(vertical = UiSpace.s32), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("这段时间没有" + label + "记录", color = AppColor.inkSoft, fontSize = UiType.body)
+                            Spacer(Modifier.height(UiSpace.s12))
+                            Button(onClick = onAddClick, modifier = Modifier.heightIn(min = UiSize.touchTarget)) {
+                                Text("记一笔", fontSize = UiType.supporting)
+                            }
+                        }
+                    }
                 }
             }
             return@LazyColumn
@@ -201,9 +219,9 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         DonutChart(groups.map { it.total }, typeTotal, Modifier.size(180.dp)) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(label + " · " + dim.label, fontSize = 11.sp, color = AppColor.inkSoft)
-                                Spacer(Modifier.height(4.dp))
-                                Text(fmtYuan(typeTotal), fontSize = 19.sp, fontWeight = FontWeight.Bold, color = AppColor.ink)
+                                Text(label + " · " + dim.label, fontSize = UiType.supporting, color = AppColor.inkSoft)
+                                Spacer(Modifier.height(UiSpace.s4))
+                                Text(fmtYuan(typeTotal), fontSize = UiType.heading, fontWeight = FontWeight.Bold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
                             }
                         }
                     }
@@ -216,39 +234,39 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             val pct = if (typeTotal > 0) g.total * 100.0 / typeTotal else 0.0
             val dot = CategoryStyle.colorAt(i)
             Surface(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
+                Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s4),
                 shape = RoundedCornerShape(12.dp),
                 color = AppColor.surface,
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s12),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (dim == StatsDim.CATEGORY) {
                         Box(
                             Modifier.size(32.dp).background(dot.copy(alpha = 0.16f), CircleShape),
                             contentAlignment = Alignment.Center,
-                        ) { Text(CategoryStyle.emoji(g.key), fontSize = 15.sp) }
+                        ) { Text(CategoryStyle.emoji(g.key), fontSize = UiType.body) }
                     } else {
                         Box(
                             Modifier.size(32.dp).background(dot.copy(alpha = 0.16f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = dot)
+                            Text("${i + 1}", fontSize = UiType.supporting, fontWeight = FontWeight.SemiBold, color = dot, style = UiTextStyle.tabularNumbers)
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(UiSpace.s12))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                g.key, fontSize = 14.sp, color = AppColor.ink,
+                                g.key, fontSize = UiType.body, color = AppColor.ink,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("${g.count} 笔", fontSize = 11.sp, color = AppColor.inkSoft)
+                            Spacer(Modifier.width(UiSpace.s8))
+                            Text("${g.count} 笔", fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
                         }
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(UiSpace.s4))
                         LinearProgressIndicator(
                             progress = { (pct / 100.0).toFloat().coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(0.85f).height(4.dp),
@@ -256,10 +274,10 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                             trackColor = AppColor.line,
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(UiSpace.s12))
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(fmtYuan(g.total), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
-                        Text(String.format("%.1f%%", pct), fontSize = 11.sp, color = AppColor.inkSoft)
+                        Text(fmtYuan(g.total), fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
+                        Text(String.format("%.1f%%", pct), fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
                     }
                 }
             }
@@ -271,20 +289,20 @@ fun StatsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun Card16(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
         shape = RoundedCornerShape(16.dp),
         color = AppColor.surface,
     ) {
-        Column(Modifier.padding(14.dp), content = content)
+        Column(Modifier.padding(UiSpace.s16), content = content)
     }
 }
 
 @Composable
 private fun OverviewNum(label: String, value: String, sub: String, modifier: Modifier) {
     Column(modifier) {
-        Text(label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
-        Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
-        Text(sub, fontSize = 10.sp, color = Color.White.copy(alpha = 0.6f))
+        Text(label, fontSize = UiType.supporting, color = AppColor.surface.copy(alpha = 0.7f))
+        Text(value, fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.surface, maxLines = 1, style = UiTextStyle.tabularNumbers)
+        Text(sub, fontSize = UiType.supporting, color = AppColor.surface.copy(alpha = 0.6f), style = UiTextStyle.tabularNumbers)
     }
 }
 
@@ -328,7 +346,7 @@ private fun TrendLabels(labels: List<String>) {
         labels.forEachIndexed { i, l ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (i % step == 0 || i == labels.lastIndex) {
-                    Text(l, fontSize = 9.sp, color = AppColor.inkSoft, maxLines = 1, softWrap = false)
+                    Text(l, fontSize = UiType.supporting, color = AppColor.inkSoft, maxLines = 1, softWrap = false, style = UiTextStyle.tabularNumbers)
                 }
             }
         }

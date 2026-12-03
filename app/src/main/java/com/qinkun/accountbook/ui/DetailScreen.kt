@@ -3,6 +3,7 @@ package com.qinkun.accountbook.ui
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
@@ -31,12 +32,16 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
-fun DetailScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun DetailScreen(
+    vm: MainViewModel,
+    modifier: Modifier = Modifier,
+    onAddClick: () -> Unit = {},
+) {
     val ps by vm.periodState.collectAsState()
     val title by vm.rangeTitle.collectAsState()
     val tx by vm.transactions.collectAsState()
+    val transactionsLoading by vm.transactionsLoading.collectAsState()
     var selectedTx by remember { mutableStateOf<Transaction?>(null) }
-    var deleteTarget by remember { mutableStateOf<Transaction?>(null) }
     val dayFmt = remember { SimpleDateFormat("M 月 d 日 EEEE", Locale.CHINA) }
 
     // v4.0：搜索 + 收支 / 来源筛选
@@ -65,38 +70,39 @@ fun DetailScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
     Column(modifier.fillMaxSize().background(AppColor.paper)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+            horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)
         ) {
             Period.entries.forEach { p ->
-                FilterChip(ps.period == p, { vm.setPeriod(p) }, { Text(p.label, fontSize = 12.sp) })
+                AppFilterChip(ps.period == p, { vm.setPeriod(p) }, { Text(p.label, fontSize = UiType.supporting) })
             }
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s8),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { vm.shift(-1) }) {
+            IconButton(onClick = { vm.shift(-1) }, modifier = Modifier.size(UiSize.touchTarget)) {
                 Icon(androidx.compose.material.icons.Icons.Filled.ChevronLeft, "上一期", tint = AppColor.inkSoft)
             }
-            Text("$title · 明细", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
-            IconButton(onClick = { vm.shift(1) }) {
+            Text("$title · 明细", fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink, style = UiTextStyle.tabularNumbers)
+            IconButton(onClick = { vm.shift(1) }, modifier = Modifier.size(UiSize.touchTarget)) {
                 Icon(androidx.compose.material.icons.Icons.Filled.ChevronRight, "下一期", tint = AppColor.inkSoft)
             }
         }
 
+        Spacer(Modifier.height(UiSpace.s8))
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             singleLine = true,
-            placeholder = { Text("搜索商户 / 备注 / 分类 / 金额", fontSize = 13.sp) },
+            placeholder = { Text("搜索商户 / 备注 / 分类 / 金额", fontSize = UiType.supporting) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = AppColor.inkSoft) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
+                    IconButton(onClick = { query = "" }, modifier = Modifier.size(UiSize.touchTarget)) {
                         Icon(Icons.Filled.Close, "清空", tint = AppColor.inkSoft)
                     }
                 }
@@ -105,50 +111,75 @@ fun DetailScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = UiSpace.s16, vertical = UiSpace.s4),
+            horizontalArrangement = Arrangement.spacedBy(UiSpace.s8),
         ) {
-            FilterChip(typeFilter == null, { typeFilter = null }, { Text("全部", fontSize = 12.sp) })
-            FilterChip(typeFilter == TxType.EXPENSE, {
+            AppFilterChip(typeFilter == null, { typeFilter = null }, { Text("全部", fontSize = UiType.supporting) })
+            AppFilterChip(typeFilter == TxType.EXPENSE, {
                 typeFilter = if (typeFilter == TxType.EXPENSE) null else TxType.EXPENSE
-            }, { Text("支出", fontSize = 12.sp) })
-            FilterChip(typeFilter == TxType.INCOME, {
+            }, { Text("支出", fontSize = UiType.supporting) })
+            AppFilterChip(typeFilter == TxType.INCOME, {
                 typeFilter = if (typeFilter == TxType.INCOME) null else TxType.INCOME
-            }, { Text("收入", fontSize = 12.sp) })
+            }, { Text("收入", fontSize = UiType.supporting) })
             sources.forEach { s ->
-                FilterChip(sourceFilter == s, {
+                AppFilterChip(sourceFilter == s, {
                     sourceFilter = if (sourceFilter == s) null else s
-                }, { Text(s, fontSize = 12.sp) })
+                }, { Text(s, fontSize = UiType.supporting) })
             }
         }
-        if (filtering) {
+        if (filtering && !transactionsLoading) {
             val e = shown.filter { it.type == TxType.EXPENSE }.sumOf { it.amountCents }
             val i = shown.filter { it.type == TxType.INCOME }.sumOf { it.amountCents }
             Text(
                 "筛选出 ${shown.size} 笔 · 支 ${String.format("%.2f", e / 100.0)} · 收 ${String.format("%.2f", i / 100.0)}",
-                fontSize = 11.sp, color = AppColor.inkSoft,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                fontSize = UiType.supporting, color = AppColor.inkSoft,
+                style = UiTextStyle.tabularNumbers,
+                modifier = Modifier.padding(horizontal = UiSpace.s24, vertical = UiSpace.s4),
             )
         }
 
+        if (transactionsLoading) {
+            TransactionLoadingState(Modifier.weight(1f))
+            return@Column
+        }
+
         if (grouped.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (filtering) "没有符合条件的记录" else "没有记录", color = AppColor.inkSoft)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (filtering) "没有符合条件的记录" else "这段时间还没有记录",
+                        color = AppColor.inkSoft,
+                        fontSize = UiType.body,
+                    )
+                    Spacer(Modifier.height(UiSpace.s12))
+                    Button(
+                        onClick = {
+                            if (filtering) {
+                                query = ""
+                                typeFilter = null
+                                sourceFilter = null
+                            } else onAddClick()
+                        },
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                    ) {
+                        Text(if (filtering) "清除筛选" else "记一笔", fontSize = UiType.supporting)
+                    }
+                }
             }
             return@Column
         }
 
         LazyColumn(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            Modifier.fillMaxSize().padding(horizontal = UiSpace.s16),
+            contentPadding = PaddingValues(bottom = UiSpace.s24)
         ) {
             grouped.forEach { (day, list) ->
                 item(key = "h$day") {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp),
+                        Modifier.fillMaxWidth().padding(top = UiSpace.s12, bottom = UiSpace.s8),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(dayFmt.format(Date(day)), fontSize = 12.sp, color = AppColor.inkSoft)
+                        Text(dayFmt.format(Date(day)), fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
                         val e = list.filter { it.type == TxType.EXPENSE }.sumOf { it.amountCents }
                         val i = list.filter { it.type == TxType.INCOME }.sumOf { it.amountCents }
                         Text(
@@ -157,13 +188,13 @@ fun DetailScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                                 if (e > 0 && i > 0) append("  ")
                                 if (i > 0) append("收 ").append(String.format("%.2f", i / 100.0))
                             },
-                            fontSize = 11.sp, color = AppColor.inkSoft
+                            fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers
                         )
                     }
                 }
                 items(list, key = { it.id }) { t ->
-                    Box(Modifier.padding(bottom = 8.dp)) {
-                        TxRow(t, onClick = { selectedTx = t }, onLongClick = { deleteTarget = t })
+                    Box(Modifier.padding(bottom = UiSpace.s8)) {
+                        TxRow(t, onClick = { selectedTx = t })
                     }
                 }
             }
@@ -176,26 +207,6 @@ fun DetailScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             onDismiss = { selectedTx = null },
             onSave = { vm.updateTx(it) },
             onDelete = { vm.delete(t) },
-        )
-    }
-
-    deleteTarget?.let { t ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { androidx.compose.material3.Text("删除这笔？", fontSize = 16.sp) },
-            text = {
-                androidx.compose.material3.Text("${t.merchant.ifBlank { t.category }}  ${t.yuanText} 元", fontSize = 14.sp)
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { vm.delete(t); deleteTarget = null }) {
-                    androidx.compose.material3.Text("删除", color = AppColor.expense, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { deleteTarget = null }) {
-                    androidx.compose.material3.Text("取消")
-                }
-            }
         )
     }
 }

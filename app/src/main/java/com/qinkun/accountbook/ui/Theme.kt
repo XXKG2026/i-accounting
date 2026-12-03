@@ -4,6 +4,38 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** 4dp 基础步长的页面间距刻度。 */
+object UiSpace {
+    val s4 = 4.dp
+    val s8 = 8.dp
+    val s12 = 12.dp
+    val s16 = 16.dp
+    val s24 = 24.dp
+    val s32 = 32.dp
+}
+
+/** 跨页面共用字号；图表刻度等密集辅助信息可单独采用更紧凑字号。 */
+object UiType {
+    val supporting = 12.sp
+    val body = 15.sp
+    val heading = 20.sp
+    val summaryAmount = 20.sp
+    val amount = 28.sp
+}
+
+object UiSize {
+    val touchTarget = 48.dp
+    val snackbarOffset = 72.dp
+    val listBottomPadding = 88.dp
+}
+
+object UiTextStyle {
+    val tabularNumbers = TextStyle(fontFeatureSettings = "tnum")
+}
 
 object AppColor {
     val paper = Color(0xFFF7F5F0)

@@ -8,6 +8,7 @@ import com.qinkun.accountbook.data.Period
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.data.TxType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -66,8 +68,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Repo.rangeForStats(ps.period, ps.offset)
     }
 
+    private val _transactionsLoading = MutableStateFlow(true)
+    val transactionsLoading: StateFlow<Boolean> = _transactionsLoading.asStateFlow()
+
     val transactions: StateFlow<List<Transaction>> = rangeFlow
+        .onEach { _transactionsLoading.value = true }
         .flatMapLatest { (f, t) -> repo.between(f, t) }
+        .onEach { _transactionsLoading.value = false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val expense: StateFlow<Long> = rangeFlow
@@ -130,19 +137,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return c.get(java.util.Calendar.YEAR) * 1000 + c.get(java.util.Calendar.DAY_OF_YEAR)
     }
 
-    fun addManual(amountCents: Long, type: TxType, category: String, merchant: String, note: String) {
-        viewModelScope.launch {
-            repo.add(
-                Transaction(
-                    amountCents = amountCents,
-                    type = type,
-                    category = category,
-                    merchant = merchant.ifBlank { "手动记账" },
-                    sourceApp = "手动",
-                    note = note,
-                )
+    suspend fun addManual(
+        amountCents: Long,
+        type: TxType,
+        category: String,
+        merchant: String,
+        note: String,
+    ): Result<Unit> = try {
+        repo.add(
+            Transaction(
+                amountCents = amountCents,
+                type = type,
+                category = category,
+                merchant = merchant.ifBlank { "手动记账" },
+                sourceApp = "手动",
+                note = note,
             )
-        }
+        )
+        Result.success(Unit)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     fun updateTx(tx: Transaction) { viewModelScope.launch { repo.update(tx) } }

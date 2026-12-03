@@ -2,9 +2,13 @@ package com.qinkun.accountbook
 
 import android.content.Intent
 import android.os.Bundle
+import android.content.Context
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -25,6 +29,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.qinkun.accountbook.ui.DetailScreen
 import com.qinkun.accountbook.ui.HomeScreen
 import com.qinkun.accountbook.ui.SettingsScreen
@@ -74,7 +81,15 @@ fun AppRoot(vm: MainViewModel, openAdd: MutableState<Boolean> = mutableStateOf(f
         Tab("设置", Icons.Filled.Settings),
     )
     var idx by remember { mutableIntStateOf(0) }
-
+    val context = LocalContext.current
+    var motionEnabled by remember(context) { mutableStateOf(animationsEnabled(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        motionEnabled = animationsEnabled(context)
+    }
+    val openManualEntry = {
+        idx = 0
+        openAdd.value = true
+    }
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -90,11 +105,30 @@ fun AppRoot(vm: MainViewModel, openAdd: MutableState<Boolean> = mutableStateOf(f
         }
     ) { pad ->
         val m = Modifier.padding(pad)
-        when (idx) {
-            0 -> HomeScreen(vm, m, openAdd)
-            1 -> DetailScreen(vm, m)
-            2 -> StatsScreen(vm, m)
-            else -> SettingsScreen(m)
+        val renderTab: @Composable (Int) -> Unit = { tabIndex ->
+            when (tabIndex) {
+                0 -> HomeScreen(vm, m, openAdd)
+                1 -> DetailScreen(vm, m, onAddClick = openManualEntry)
+                2 -> StatsScreen(vm, m, onAddClick = openManualEntry)
+                else -> SettingsScreen(m)
+            }
+        }
+        if (motionEnabled) {
+            Crossfade(
+                targetState = idx,
+                animationSpec = tween(durationMillis = 150),
+                label = "页面切换",
+            ) { tabIndex -> renderTab(tabIndex) }
+        } else {
+            renderTab(idx)
         }
     }
 }
+
+private fun animationsEnabled(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    ) != 0f
+}.getOrDefault(true)

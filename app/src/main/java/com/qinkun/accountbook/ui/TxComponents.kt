@@ -1,5 +1,9 @@
 package com.qinkun.accountbook.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -11,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -20,6 +25,80 @@ import com.qinkun.accountbook.data.TxType
 import com.qinkun.accountbook.util.parseYuanInput
 import java.text.SimpleDateFormat
 import java.util.*
+
+@Composable
+fun AppFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = label,
+        modifier = modifier.heightIn(min = UiSize.touchTarget),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = AppColor.accentSoft,
+            selectedLabelColor = AppColor.accentDeep,
+            containerColor = AppColor.surface,
+            labelColor = AppColor.inkSoft,
+        ),
+        border = BorderStroke(1.dp, if (selected) AppColor.accent else AppColor.line),
+    )
+}
+
+@Composable
+fun AppAssistChip(
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AssistChip(
+        onClick = onClick,
+        label = label,
+        modifier = modifier.heightIn(min = UiSize.touchTarget),
+        colors = AssistChipDefaults.assistChipColors(
+            containerColor = AppColor.surface,
+            labelColor = AppColor.inkSoft,
+        ),
+        border = BorderStroke(1.dp, AppColor.line),
+    )
+}
+
+/** 查询首次返回前的轻量占位，不用空列表冒充“没有记录”。 */
+@Composable
+fun TransactionLoadingState(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+        verticalArrangement = Arrangement.spacedBy(UiSpace.s8),
+    ) {
+        Text("正在加载记录…", fontSize = UiType.supporting, color = AppColor.inkSoft)
+        repeat(3) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = AppColor.surface,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(UiSpace.s16),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(36.dp).background(AppColor.line.copy(alpha = 0.55f), CircleShape)
+                    )
+                    Spacer(Modifier.width(UiSpace.s12))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
+                        Box(Modifier.fillMaxWidth(0.5f).height(UiSpace.s12).background(AppColor.line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)))
+                        Box(Modifier.fillMaxWidth(0.72f).height(UiSpace.s8).background(AppColor.line.copy(alpha = 0.45f), RoundedCornerShape(6.dp)))
+                    }
+                    Spacer(Modifier.width(UiSpace.s12))
+                    Box(Modifier.width(64.dp).height(UiSpace.s12).background(AppColor.line.copy(alpha = 0.55f), RoundedCornerShape(6.dp)))
+                }
+            }
+        }
+    }
+}
 
 /**
  * 支出分类。
@@ -47,13 +126,29 @@ fun TxRow(
     onLongClick: () -> Unit = {},
 ) {
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    val context = LocalContext.current
+    val clipboardText = buildString {
+        append(if (t.type == TxType.EXPENSE) "-" else "+")
+        append(t.yuanText)
+        if (t.note.isNotBlank()) append("\n").append(t.note)
+    }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = AppColor.surface,
-        modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = onClick,
+            onLongClickLabel = "复制金额和备注",
+            onLongClick = {
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                    ClipData.newPlainText("记账金额和备注", clipboardText)
+                )
+                Toast.makeText(context, "已复制金额和备注", Toast.LENGTH_SHORT).show()
+                onLongClick()
+            },
+        )
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s12),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // v4.0：分类图标，扫一眼就知道是吃饭还是打车
@@ -73,41 +168,50 @@ fun TxRow(
                         tint = if (t.type == TxType.EXPENSE) AppColor.accentDeep else AppColor.income,
                     )
                 } else {
-                    Text(CategoryStyle.emoji(t.category), fontSize = 16.sp)
+                    Text(CategoryStyle.emoji(t.category), fontSize = UiType.body)
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(UiSpace.s12))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         t.merchant.ifBlank { t.category },
-                        fontSize = 15.sp, color = AppColor.ink,
+                        fontSize = UiType.body, color = AppColor.ink,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (t.sourceApp.isNotBlank()) {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(UiSpace.s8))
                         Text(
                             t.sourceApp,
-                            fontSize = 10.sp, color = AppColor.inkSoft,
+                            fontSize = UiType.supporting, color = AppColor.inkSoft,
                             modifier = Modifier
                                 .background(AppColor.paper, RoundedCornerShape(4.dp))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .padding(horizontal = UiSpace.s4, vertical = 1.dp)
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(UiSpace.s4))
                 Text(
                     "${t.category} · ${fmt.format(Date(t.occurredAt))}" +
                         if (t.note.isNotBlank()) " · ${t.note}" else "",
-                    fontSize = 11.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting,
+                    color = AppColor.inkSoft,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
             Text(
                 (if (t.type == TxType.EXPENSE) "-" else "+") + t.yuanText,
-                fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-                color = if (t.type == TxType.EXPENSE) AppColor.expense else AppColor.income
+                modifier = Modifier.widthIn(min = 76.dp),
+                fontSize = UiType.body,
+                fontWeight = FontWeight.SemiBold,
+                color = if (t.type == TxType.EXPENSE) AppColor.expense else AppColor.income,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = UiTextStyle.tabularNumbers,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -143,10 +247,10 @@ fun TxDetailDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("这笔账", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("这笔账", fontSize = UiType.heading, fontWeight = FontWeight.SemiBold)
                 Text(
                     if (tx.sourceApp.isNotBlank()) tx.sourceApp else "手动",
-                    fontSize = 11.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
             }
         },
@@ -159,78 +263,79 @@ fun TxDetailDialog(
                         color = AppColor.paper,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(Modifier.padding(10.dp)) {
-                            Text("原始通知", fontSize = 10.sp, color = AppColor.inkSoft)
-                            Spacer(Modifier.height(3.dp))
-                            Text(tx.rawText, fontSize = 11.sp, color = AppColor.ink)
+                        Column(Modifier.padding(UiSpace.s12)) {
+                            Text("原始通知", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                            Spacer(Modifier.height(UiSpace.s4))
+                            Text(tx.rawText, fontSize = UiType.supporting, color = AppColor.ink)
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(UiSpace.s12))
                 }
 
                 Row {
                     // v4.0：切换收支方向时，原分类不属于新方向就回落到「其他」。
                     // 以前切成收入后分类仍是「餐饮」，保存后收入统计里冒出一个餐饮。
-                    FilterChip(isExpense, {
+                    AppFilterChip(isExpense, {
                         if (!isExpense) {
                             isExpense = true
                             if (category !in EXPENSE_CATEGORIES) category = "其他"
                         }
                     }, { Text("支出") })
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip(!isExpense, {
+                    Spacer(Modifier.width(UiSpace.s8))
+                    AppFilterChip(!isExpense, {
                         if (isExpense) {
                             isExpense = false
                             if (category !in INCOME_CATEGORIES) category = "其他"
                         }
                     }, { Text("收入") })
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
 
                 OutlinedTextField(
                     value = amount, onValueChange = { amount = it },
                     label = { Text("金额（元）") },
+                    textStyle = UiTextStyle.tabularNumbers,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth(), singleLine = true
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 OutlinedTextField(
                     value = merchant, onValueChange = { merchant = it },
                     label = { Text("商户") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(UiSpace.s12))
 
-                Text("分类", fontSize = 12.sp, color = AppColor.inkSoft)
-                Spacer(Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("分类", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                Spacer(Modifier.height(UiSpace.s8))
+                Column(verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
                     cats.chunked(4).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
                             row.forEach { c ->
-                                FilterChip(category == c, { category = c }, { Text(c, fontSize = 11.sp) })
+                                AppFilterChip(category == c, { category = c }, { Text(c, fontSize = UiType.supporting) })
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 OutlinedTextField(
                     value = note, onValueChange = { note = it },
                     label = { Text("备注") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true
                 )
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(UiSpace.s12))
 
                 // 删除：整行大按钮，点一次弹确认
                 if (!confirmDelete) {
                     OutlinedButton(
                         onClick = { confirmDelete = true },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = UiSize.touchTarget),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColor.expense),
                         border = androidx.compose.foundation.BorderStroke(1.dp, AppColor.expense.copy(alpha = 0.5f))
                     ) {
-                        Text("删除这笔记录", fontSize = 14.sp)
+                        Text("删除这笔记录", fontSize = UiType.body)
                     }
                 } else {
                     Surface(
@@ -238,19 +343,19 @@ fun TxDetailDialog(
                         color = AppColor.expense.copy(alpha = 0.1f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("删了就找不回来了，确定？", fontSize = 13.sp, color = AppColor.expense)
-                            Spacer(Modifier.height(8.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(UiSpace.s12)) {
+                            Text("删了就找不回来了，确定？", fontSize = UiType.supporting, color = AppColor.expense)
+                            Spacer(Modifier.height(UiSpace.s8))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
                                 OutlinedButton(
                                     onClick = { confirmDelete = false },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("不了", fontSize = 13.sp) }
+                                    modifier = Modifier.weight(1f).heightIn(min = UiSize.touchTarget),
+                                ) { Text("不了", fontSize = UiType.supporting) }
                                 Button(
                                     onClick = { onDelete(); onDismiss() },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).heightIn(min = UiSize.touchTarget),
                                     colors = ButtonDefaults.buttonColors(containerColor = AppColor.expense)
-                                ) { Text("确认删除", fontSize = 13.sp) }
+                                ) { Text("确认删除", fontSize = UiType.supporting) }
                             }
                         }
                     }
@@ -259,25 +364,31 @@ fun TxDetailDialog(
         },
         confirmButton = {
             if (confirmDelete) return@AlertDialog
-            TextButton(onClick = {
-                // 允许「1,299.00」「¥35」这种从别处粘过来的写法
-                val d = parseYuanInput(amount)
-                if (d != null && d > 0) {
-                    onSave(
-                        tx.copy(
-                            amountCents = Math.round(d * 100),
-                            type = if (isExpense) TxType.EXPENSE else TxType.INCOME,
-                            category = category,
-                            merchant = merchant,
-                            note = note,
+            TextButton(
+                modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                onClick = {
+                    // 允许「1,299.00」「¥35」这种从别处粘过来的写法
+                    val d = parseYuanInput(amount)
+                    if (d != null && d > 0) {
+                        onSave(
+                            tx.copy(
+                                amountCents = Math.round(d * 100),
+                                type = if (isExpense) TxType.EXPENSE else TxType.INCOME,
+                                category = category,
+                                merchant = merchant,
+                                note = note,
+                            )
                         )
-                    )
-                    onDismiss()
-                }
-            }) { Text("保存", fontWeight = FontWeight.SemiBold) }
+                        onDismiss()
+                    }
+                },
+            ) { Text("保存", fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(
+                modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                onClick = onDismiss,
+            ) { Text("关闭") }
         }
     )
 }

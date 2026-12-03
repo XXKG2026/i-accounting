@@ -113,32 +113,35 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
     Column(modifier.fillMaxSize().background(AppColor.paper).verticalScroll(rememberScrollState())) {
 
-        Text("设置", Modifier.padding(16.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+        Text("设置", Modifier.padding(UiSpace.s16), fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+
+        SettingsSectionTitle("权限与自动记录")
 
         // ---- 权限卡片 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(UiSpace.s16)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("通知读取权限", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                    Text("通知读取权限", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
                     Text(
                         if (granted) "已开启" else "未开启",
-                        fontSize = 13.sp,
+                        fontSize = UiType.supporting,
                         color = if (granted) AppColor.income else AppColor.expense,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 Text(
                     if (granted) "能自动读取各 App 的支付通知并记账。"
                     else "未开启时无法自动记账，只能手动记。",
-                    fontSize = 12.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(UiSpace.s12))
                 Button(
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
                     onClick = {
                         runCatching {
                             ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
@@ -149,40 +152,45 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AppColor.ink)
                 ) {
-                    Text(if (granted) "去管理" else "去开启", fontSize = 13.sp)
+                    Text(if (granted) "去管理" else "去开启", fontSize = UiType.supporting)
                 }
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { granted = isListenerEnabled() }) {
-                    Text("已开启？点这里刷新状态", fontSize = 12.sp, color = AppColor.accent)
+                Spacer(Modifier.height(UiSpace.s8))
+                TextButton(
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                    onClick = { granted = isListenerEnabled() }) {
+                    Text("已开启？点这里刷新状态", fontSize = UiType.supporting, color = AppColor.accent)
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
+
+        SettingsSectionTitle("自动采集选项")
 
         // ---- 后台保活 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(UiSpace.s16)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("后台保活", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                        Spacer(Modifier.height(4.dp))
+                        Text("后台保活", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                        Spacer(Modifier.height(UiSpace.s4))
                         Text(
                             if (keepAlive) "已开启：状态栏会常驻一条「i记账正在自动记录」。"
                             else "关着的时候，系统清理后台可能让自动记账悄悄失效。",
-                            fontSize = 11.sp, color = AppColor.inkSoft
+                            fontSize = UiType.supporting, color = AppColor.inkSoft
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(UiSpace.s12))
                     Switch(
+                        modifier = Modifier.sizeIn(minWidth = UiSize.touchTarget, minHeight = UiSize.touchTarget),
                         checked = keepAlive,
                         onCheckedChange = { on ->
                             if (on && Build.VERSION.SDK_INT >= 33 &&
@@ -200,34 +208,35 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 扫码自动抓取（无障碍）----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(UiSpace.s16)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("扫码自动抓取", fontSize = 15.sp,
+                        Text("扫码自动抓取", fontSize = UiType.body,
                             fontWeight = FontWeight.Medium, color = AppColor.ink)
                         Text(
                             if (scanA11y) "已开启：扫码付款、美团/淘宝下单后自动记上"
                             else "扫码付款、App 内下单常常不发通知，开启后自动识别支付成功页",
-                            fontSize = 11.sp,
+                            fontSize = UiType.supporting,
                             color = if (scanA11y) AppColor.income else AppColor.inkSoft
                         )
                     }
                     if (scanA11y) {
-                        Text("已开启", fontSize = 12.sp, color = AppColor.income)
+                        Text("已开启", fontSize = UiType.supporting, color = AppColor.income)
                     } else {
                         Button(
+                            modifier = Modifier.heightIn(min = UiSize.touchTarget),
                             onClick = {
                                 runCatching {
                                     ctx.startActivity(
@@ -237,54 +246,55 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AppColor.accent)
-                        ) { Text("去开启", fontSize = 13.sp) }
+                        ) { Text("去开启", fontSize = UiType.supporting) }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 Text(
                     "需要无障碍权限。只订阅微信、支付宝、美团、美团外卖、淘宝、天猫、饿了么、京东、拼多多，" +
                         "只看支付成功页，不模拟点击、不联网。",
-                    fontSize = 10.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
                 if (!scanA11y) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(UiSpace.s4))
                     Text(
                         "开关是灰色、点不动？Android 13 起，不是从应用商店装的 App 默认禁用无障碍：" +
                             "到「设置 → 应用 → i记账 → 右上角 ⋮ → 允许受限制的设置」，再回来开启。",
-                        fontSize = 10.sp, color = AppColor.expense
+                        fontSize = UiType.supporting, color = AppColor.expense
                     )
                 }
                 if (scanA11y) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(UiSpace.s4))
                     Text(
                         "付完款没记上？到「抓取记录」看标着「付款页（无障碍）」的条目，里面有原因和页面原文。",
-                        fontSize = 10.sp, color = AppColor.inkSoft
+                        fontSize = UiType.supporting, color = AppColor.inkSoft
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 付款后提醒补录 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(UiSpace.s16)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("付款后提醒补录", fontSize = 15.sp,
+                        Text("付款后提醒补录", fontSize = UiType.body,
                             fontWeight = FontWeight.Medium, color = AppColor.ink)
                         Text("扫码收款、网页支付不发通知；付完在首页提示补一笔（不弹通知）",
-                            fontSize = 11.sp, color = AppColor.inkSoft)
+                            fontSize = UiType.supporting, color = AppColor.inkSoft)
                     }
                     Switch(
+                        modifier = Modifier.sizeIn(minWidth = UiSize.touchTarget, minHeight = UiSize.touchTarget),
                         checked = promptOn,
                         onCheckedChange = { v ->
                             promptOn = v
@@ -304,37 +314,42 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 }
 
                 if (promptOn && !usageOk) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(UiSpace.s8))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("还差一步：授权「使用情况访问」", fontSize = 12.sp, color = AppColor.expense)
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = { PaymentWatcher.openUsageAccessSettings(ctx) }) {
-                            Text("去授权", fontSize = 12.sp, color = AppColor.accent)
+                        Text("还差一步：授权「使用情况访问」", fontSize = UiType.supporting, color = AppColor.expense)
+                        Spacer(Modifier.width(UiSpace.s8))
+                        TextButton(
+                            modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                            onClick = { PaymentWatcher.openUsageAccessSettings(ctx) }) {
+                            Text("去授权", fontSize = UiType.supporting, color = AppColor.accent)
                         }
                     }
                     Text("只读「哪个 App 在前台」，读不到屏幕内容",
-                        fontSize = 10.sp, color = AppColor.inkSoft)
+                        fontSize = UiType.supporting, color = AppColor.inkSoft)
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
+
+        SettingsSectionTitle("记录与数据")
 
         // ---- 抓取记录 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("抓取记录", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                Spacer(Modifier.height(4.dp))
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("抓取记录", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s4))
                 Text(
                     "最近 7 天收到的通知和识别结果。漏记时先看这里：是没收到，还是收到了没认出。",
-                    fontSize = 11.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(UiSpace.s12))
                 Button(
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
                     onClick = {
                         scope.launch {
                             logs = runCatching {
@@ -344,36 +359,38 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AppColor.accent)
-                ) { Text("查看记录", fontSize = 13.sp) }
+                ) { Text("查看记录", fontSize = UiType.supporting) }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 数据管理（导入导出）----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("数据管理", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                Spacer(Modifier.height(4.dp))
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("数据管理", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s4))
                 Text(
                     "导出成 CSV，Excel 和手机表格都能打开。导入支持 CSV 和 Excel(.xlsx)，表头里有「日期」和「金额」就能读，会自动跳过重复的。",
-                    fontSize = 11.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.height(UiSpace.s12))
+                Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s12)) {
                     Button(
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
                         onClick = {
                             val name = "i记账-" +
                                 SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date()) + ".csv"
                             exportLauncher.launch(name)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AppColor.accent)
-                    ) { Text("导出 CSV", fontSize = 13.sp) }
+                    ) { Text("导出 CSV", fontSize = UiType.supporting) }
                     OutlinedButton(
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
                         onClick = {
                             importLauncher.launch(
                                 arrayOf(
@@ -384,57 +401,59 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                                 )
                             )
                         }
-                    ) { Text("导入 CSV / Excel", fontSize = 13.sp) }
+                    ) { Text("导入 CSV / Excel", fontSize = UiType.supporting) }
                 }
                 ioTip?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, fontSize = 11.sp, color = AppColor.inkSoft)
+                    Spacer(Modifier.height(UiSpace.s8))
+                    Text(it, fontSize = UiType.supporting, color = AppColor.inkSoft)
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
+
+        SettingsSectionTitle("支持与排查")
 
         // ---- 支持的 App ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("可自动记账的 App", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                Spacer(Modifier.height(10.dp))
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("可自动记账的 App", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s12))
                 TransactionParser.APP_NAMES.values.forEach { name ->
-                    Text("· $name", fontSize = 13.sp, color = AppColor.inkSoft, modifier = Modifier.padding(vertical = 2.dp))
+                    Text("· $name", fontSize = UiType.supporting, color = AppColor.inkSoft, modifier = Modifier.padding(vertical = UiSpace.s4))
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 Text(
                     "跳转银行 App 付款、App 被杀后台时可能漏记，漏了用手动记账补。",
-                    fontSize = 11.sp, color = AppColor.inkSoft
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 规则测试 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("解析测试", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                Spacer(Modifier.height(4.dp))
-                Text("粘贴一条通知原文，看看能不能正确认出金额", fontSize = 11.sp, color = AppColor.inkSoft)
-                Spacer(Modifier.height(8.dp))
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("解析测试", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s4))
+                Text("粘贴一条通知原文，看看能不能正确认出金额", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                Spacer(Modifier.height(UiSpace.s8))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
                     listOf("com.sankuai.meituan" to "美团", "com.eg.android.AlipayGphone" to "支付宝", "com.jingdong.app.mall" to "京东").forEach { (p, n) ->
-                        FilterChip(testPkg == p, { testPkg = p }, { Text(n, fontSize = 11.sp) })
+                        AppFilterChip(testPkg == p, { testPkg = p }, { Text(n, fontSize = UiType.supporting) })
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
 
                 OutlinedTextField(
                     value = testText,
@@ -443,46 +462,47 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 2
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(UiSpace.s8))
                 Button(
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
                     onClick = {
                         val r = TransactionParser.parse(testPkg, testText, emptyList())
                         testResult = if (r == null) "✗ 认不出来（不会记账）"
                         else "✓ ${r.sourceApp}  ${if (r.type.name == "EXPENSE") "支出" else "收入"}  ${String.format("%.2f", r.amountCents / 100.0)} 元\n商户：${r.merchant}\n分类：${TransactionParser.guessCategory(r.sourceApp, r.merchant, r.rawText, r.type)}"
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AppColor.accent)
-                ) { Text("测试", fontSize = 13.sp) }
+                ) { Text("测试", fontSize = UiType.supporting) }
 
                 testResult?.let {
-                    Spacer(Modifier.height(10.dp))
-                    Text(it, fontSize = 13.sp, color = if (it.startsWith("✓")) AppColor.income else AppColor.expense)
+                    Spacer(Modifier.height(UiSpace.s12))
+                    Text(it, fontSize = UiType.supporting, color = if (it.startsWith("✓")) AppColor.income else AppColor.expense, style = UiTextStyle.tabularNumbers)
                 }
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 关于 ----
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 0.dp),
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = 0.dp),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(containerColor = AppColor.surface)
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("关于", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppColor.ink)
-                Spacer(Modifier.height(8.dp))
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("关于", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s8))
                 // 版本号一律从 PackageManager 读 —— 硬编码会跟实际安装包对不上（历史遗留 v1.9）
                 val appVersion = remember {
                     val c = AppContextHolder.ctx
                     runCatching { c?.packageManager?.getPackageInfo(c.packageName, 0)?.versionName }
                         .getOrNull() ?: "?"
                 }
-                Text("i记账 v${appVersion}", fontSize = 13.sp, color = AppColor.inkSoft)
-                Text("数据全部存在本机，不联网、不上传", fontSize = 12.sp, color = AppColor.inkSoft)
+                Text("i记账 v${appVersion}", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                Text("数据全部存在本机，不联网、不上传", fontSize = UiType.supporting, color = AppColor.inkSoft)
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(UiSpace.s24))
     }
 
     if (showLogs) {
@@ -490,13 +510,23 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             logs = logs,
             onDismiss = { showLogs = false },
             onClear = {
-                scope.launch {
-                    runCatching { Repo(ctx).clearCaptureLogs() }
-                    logs = emptyList()
-                }
+                Repo(ctx).clearCaptureLogs()
+                logs = emptyList()
             }
         )
     }
+}
+
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Text(
+        title,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+        fontSize = UiType.body,
+        fontWeight = FontWeight.SemiBold,
+        color = AppColor.accentDeep,
+    )
 }
 
 private fun isListenerEnabled(): Boolean {
@@ -514,11 +544,17 @@ private fun isListenerEnabled(): Boolean {
 private fun CaptureLogDialog(
     logs: List<CaptureLog>,
     onDismiss: () -> Unit,
-    onClear: () -> Unit,
+    onClear: suspend () -> Unit,
 ) {
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var cleared by remember { mutableStateOf(false) }
+    var clearMessage by remember { mutableStateOf<String?>(null) }
+    val clearScope = rememberCoroutineScope()
+    val visibleLogs = if (cleared) emptyList() else logs
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!clearing) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -526,53 +562,53 @@ private fun CaptureLogDialog(
             shape = RoundedCornerShape(14.dp),
             color = AppColor.paper
         ) {
-            Column(Modifier.padding(16.dp)) {
+            Column(Modifier.padding(UiSpace.s16)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("抓取记录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
-                    Text("${logs.count { it.success }} 成功 / ${logs.count { !it.success }} 未记", fontSize = 11.sp, color = AppColor.inkSoft)
+                    Text("抓取记录", fontSize = UiType.body, fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+                    Text("${visibleLogs.count { it.success }} 成功 / ${visibleLogs.count { !it.success }} 未记", fontSize = UiType.supporting, color = AppColor.inkSoft, style = UiTextStyle.tabularNumbers)
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(UiSpace.s12))
 
-                if (logs.isEmpty()) {
+                if (visibleLogs.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("还没有记录\n收到通知后会出现在这里", fontSize = 13.sp,
+                        Text("还没有记录\n收到通知后会出现在这里", fontSize = UiType.supporting,
                             color = AppColor.inkSoft, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 } else {
-                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(logs, key = { it.id }) { log ->
+                    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiSpace.s8)) {
+                        items(visibleLogs, key = { it.id }) { log ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = AppColor.surface,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(10.dp)) {
+                                Column(Modifier.padding(UiSpace.s12)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(
                                             "${fmt.format(Date(log.at))}  ${log.sourceApp}",
-                                            fontSize = 11.sp, color = AppColor.inkSoft
+                                            fontSize = UiType.supporting, color = AppColor.inkSoft
                                         )
                                         Text(
                                             if (log.success) "已记账" else "未记账",
-                                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                            fontSize = UiType.supporting, fontWeight = FontWeight.SemiBold,
                                             color = if (log.success) AppColor.income else AppColor.inkSoft
                                         )
                                     }
-                                    Spacer(Modifier.height(3.dp))
+                                    Spacer(Modifier.height(UiSpace.s4))
                                     Text(
                                         log.reason,
-                                        fontSize = 12.sp,
+                                        fontSize = UiType.supporting,
                                         color = if (log.success) AppColor.ink else AppColor.expense.copy(alpha = 0.85f)
                                     )
                                     if (log.title.isNotBlank() || log.text.isNotBlank()) {
-                                        Spacer(Modifier.height(3.dp))
+                                        Spacer(Modifier.height(UiSpace.s4))
                                         Text(
                                             (log.title + " " + log.text).trim().take(120),
-                                            fontSize = 10.sp, color = AppColor.inkSoft, maxLines = 2
+                                            fontSize = UiType.supporting, color = AppColor.inkSoft, maxLines = 2
                                         )
                                     }
                                 }
@@ -581,15 +617,74 @@ private fun CaptureLogDialog(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(UiSpace.s12))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClear) {
-                        Text("清空记录", fontSize = 12.sp, color = AppColor.inkSoft)
+                    TextButton(
+                        onClick = { confirmClear = true },
+                        enabled = !clearing && visibleLogs.isNotEmpty(),
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                    ) {
+                        Text(if (clearing) "正在清空…" else "清空记录", fontSize = UiType.supporting, color = AppColor.expense)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = onDismiss) { Text("关闭", fontSize = 13.sp) }
+                    Spacer(Modifier.width(UiSpace.s8))
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !clearing,
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                    ) {
+                        Text("关闭", fontSize = UiType.supporting)
+                    }
+                }
+                clearMessage?.let { message ->
+                    Spacer(Modifier.height(UiSpace.s8))
+                    Text(
+                        message,
+                        fontSize = UiType.supporting,
+                        color = if (message.startsWith("清空失败")) AppColor.expense else AppColor.income,
+                    )
                 }
             }
         }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { if (!clearing) confirmClear = false },
+            title = { Text("清空抓取记录？", fontSize = UiType.body) },
+            text = {
+                Text(if (clearing) "正在清空记录…" else "清空后无法恢复。", fontSize = UiType.supporting)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearing = true
+                        clearMessage = null
+                        clearScope.launch {
+                            runCatching { onClear() }
+                                .onSuccess {
+                                    cleared = true
+                                    clearMessage = "抓取记录已清空"
+                                }
+                                .onFailure {
+                                    clearMessage = "清空失败，请重试"
+                                }
+                            clearing = false
+                            confirmClear = false
+                        }
+                    },
+                    enabled = !clearing,
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                    colors = ButtonDefaults.textButtonColors(contentColor = AppColor.expense),
+                ) { Text(if (clearing) "正在清空…" else "确认清空") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmClear = false },
+                    enabled = !clearing,
+                    modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                ) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
