@@ -81,6 +81,9 @@ interface TransactionDao {
     )
     suspend fun suspiciousIncomeMerchants(type: TxType): List<Transaction>
 
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun byId(id: Long): Transaction?
+
     @Update
     suspend fun update(tx: Transaction)
 

@@ -164,8 +164,16 @@ object ScreenPageParser {
      * 曾把卡片价 ¥15.96 记成一笔 15.00 的支出。
      */
     private val PROMO_CARD = Regex(
-        """\d+\s*减\s*\d+|满\s*\d+\s*减|折|[券]|福利|专享|赠送|赠|热销|团购|回头客|月售|半年售|件价|km|分钟|积分|成长值|第\s*\d+\s*名|免单|奖励|达标|本店|[0-9]\s*元"""
+        """\d+\s*减\s*\d+|满\s*\d+\s*减|折|[券]|福利|专享|赠送|赠|热销|团购|回头客|月售|半年售|件价|km|分钟|积分|成长值|第\s*\d+\s*名|免单|奖励|达标|本店|[0-9]\s*元|补贴|到手价|已售|万人|人已|种草|回购|抽抽乐|活动规则|京豆|无门槛|加入购物车"""
     )
+
+    /**
+     * 整句支付回执：「京东支付¥209.47，共优惠¥11.03」「支付¥88.00」。
+     * 这类节点里金额紧跟支付动词，是最可信的实付金额。
+     * 真事：京东支付成功页下方是推荐商品流，全页兜底先命中了卡片上的
+     * 「¥455.05 补贴到手价」，把实付 ¥209.47 记成了 ¥455.05。
+     */
+    private val PAID_INLINE = Regex("""(?:支付|付款)\s*[¥￥]\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""")
 
     private fun toCents(s: String): Long? {
         val d = s.replace(",", "").toDoubleOrNull() ?: return null
@@ -184,6 +192,14 @@ object ScreenPageParser {
     fun extractAmount(nodes: List<String>, anchorIdx: Int): Long? {
         val ns = mergeSplitCurrency(nodes)
         val start = anchorIdx.coerceAtLeast(0)
+
+        // 0. 整句支付回执优先（京东/银行/云闪付：「京东支付¥209.47，共优惠¥11.03」）。
+        //    只看锚点后 5 个节点，避免把页面深处的其它「支付¥X」也捡回来。
+        for (i in start until minOf(ns.size, start + 5)) {
+            val n = ns[i]
+            if (!n.contains("支付") && !n.contains("付款")) continue
+            PAID_INLINE.find(n)?.let { m -> toCents(m.groupValues[1])?.let { return it } }
+        }
 
         // 1. 引导词
         for (i in ns.indices) {
@@ -283,10 +299,15 @@ object ScreenPageParser {
     )).distinct()
 
     private val DISTANCE_LABEL = Regex("""^<?\d+(?:\.\d+)?\s*(?:m|km)$""", RegexOption.IGNORE_CASE)
-    private val MERCHANT_FEED_NOISE = Regex("""月售|半年售|热销|回头客|折|第.*名|件价|成长值|收货后""")
+    private val MERCHANT_FEED_NOISE = Regex("""月售|半年售|热销|回头客|折|第.*名|件价|成长值|收货后|仅可购买|部分商品""")
 
     /** 锚点前面常见的页面标题 / 导航按钮 */
     private val BACKWARD_NOISE = Regex("""支付|付款|返回|关闭|结果|收银|订单|完成|详情""")
+
+    /** 页面导航按钮（精确匹配）——「回首页」曾被当成京东这笔的商户名 */
+    private val PAGE_NAV = Regex(
+        """^(返回|回首页|返回首页|返回商家|返回商户|完成|查看订单|继续逛逛|再来一单|去逛逛|关闭|确定|取消)$"""
+    )
 
     /**
      * 页面上的操作按钮，不是商户名。
@@ -335,6 +356,7 @@ object ScreenPageParser {
         if (raw.none { it.isLetter() }) return false
         if (AMOUNT_NODE.matches(raw)) return false
         if (BACKWARD_NOISE.containsMatchIn(raw)) return false
+        if (PAGE_NAV.matches(raw)) return false
         if (raw.startsWith("[") || raw.startsWith("【")) return false
         if (raw == "回复" || raw.startsWith("邀您")) return false
         // 「屏蔽」「关闭」「不感兴趣」这类按钮不是店名

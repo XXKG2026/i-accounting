@@ -196,6 +196,7 @@ class V46Test {
 
         override suspend fun insertAll(list: List<Transaction>): List<Long> = list.map { insert(it) }
         override suspend fun suspiciousIncomeMerchants(type: TxType): List<Transaction> = emptyList()
+        override suspend fun byId(id: Long): Transaction? = rows.firstOrNull { it.id == id }
 
         override suspend fun update(tx: Transaction) {
             val i = rows.indexOfFirst { it.id == tx.id }

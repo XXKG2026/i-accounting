@@ -23,4 +23,16 @@ interface CaptureLogDao {
 
     @Query("SELECT COUNT(*) FROM capture_logs WHERE at >= :since AND success = 1")
     suspend fun countSuccessSince(since: Long): Int
+
+    /**
+     * 「支付迹象」：某 App 在 :since 之后有过**不是纯聊天**的通知记录。
+     * 用来给付款提醒加闸门 —— 纯聊天（reason 含"疑似聊天"）不算迹象，
+     * 否则每次聊完天退出微信都会弹「好像有一笔没记上」。
+     */
+    @Query(
+        """SELECT COUNT(*) FROM capture_logs
+           WHERE at >= :since AND sourceApp = :app AND success = 0
+             AND COALESCE(reason, '') NOT LIKE '%疑似聊天%'"""
+    )
+    suspend fun countPaymentSignalsSince(app: String, since: Long): Int
 }

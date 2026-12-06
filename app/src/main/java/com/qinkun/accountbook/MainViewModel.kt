@@ -192,16 +192,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         merchant: String,
         note: String,
     ): Result<Unit> = try {
-        repo.add(
-            Transaction(
-                amountCents = amountCents,
-                type = type,
-                category = category,
-                merchant = merchant.ifBlank { "手动记账" },
-                sourceApp = "手动",
-                note = note,
-            )
+        val tx = Transaction(
+            amountCents = amountCents,
+            type = type,
+            category = category,
+            merchant = merchant.ifBlank { "手动记账" },
+            sourceApp = "手动",
+            note = note,
         )
+        val id = repo.add(tx)
+        repo.auditManual("补录", null, tx.copy(id = id))
         Result.success(Unit)
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -209,9 +209,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         Result.failure(error)
     }
 
-    fun updateTx(tx: Transaction) { viewModelScope.launch { repo.update(tx) } }
+    /** 改账：先取旧值留档，再写库 —— 改前/改后都进审计日志 */
+    fun updateTx(tx: Transaction) = viewModelScope.launch {
+        val before = repo.byId(tx.id)
+        repo.update(tx)
+        repo.auditManual("修改", before, tx)
+    }
 
-    fun delete(tx: Transaction) { viewModelScope.launch { repo.remove(tx) } }
+    fun delete(tx: Transaction) = viewModelScope.launch {
+        repo.remove(tx)
+        repo.auditManual("删除", tx, null)
+    }
 
     private companion object {
         const val KEY_RECEIPT_FIX = "fix_receipt_merchant_v41"

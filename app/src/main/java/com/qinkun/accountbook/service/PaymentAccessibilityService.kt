@@ -162,8 +162,14 @@ class PaymentAccessibilityService : AccessibilityService() {
     private fun save(pkg: String, parsed: TransactionParser.Parsed) {
         val now = System.currentTimeMillis()
         val sig = "$pkg:${parsed.amountCents}:${parsed.merchant}"
-        // 20 秒：页面重绘的重复回调挡得住，而菜市场连买两摊同样的东西不会被吞
-        if (sig == lastSignature && now - lastCaptureAt < 20_000L) return
+        // 20 秒：页面重绘的重复回调挡得住，而菜市场连买两摊同样的东西不会被吞。
+        // 但商户名是占位（空 / 退化成 App 名 / 未识别）时放宽到 30 分钟：
+        // 京东这类「支付成功」页会一直停在推荐商品流上滚动，同一笔在 7 分钟后又
+        // 触发一次（页面内容变了，原文去重也拦不住），实测记成两笔同额支出。
+        val placeholderMerchant = parsed.merchant.isBlank() ||
+            parsed.merchant.contains("未识别") || parsed.merchant == parsed.sourceApp
+        val window = dedupWindow(placeholderMerchant)
+        if (sig == lastSignature && now - lastCaptureAt < window) return
         lastSignature = sig
         lastCaptureAt = now
 
@@ -224,6 +230,19 @@ class PaymentAccessibilityService : AccessibilityService() {
         private const val MAX_WAIT_MS = 1_200L
         private const val MAX_DEPTH = 40
         private const val MAX_NODES = 160
+
+        /** 同一页面的重复回调窗口（有真实商户名时）——菜市场连买两摊同样东西不被吞 */
+        private const val SAME_PAGE_WINDOW_MS = 20_000L
+
+        /** 商户名是占位时（支付成功页停在推荐流上滚动），同额同 App 的重复窗口 */
+        private const val PLACEHOLDER_WINDOW_MS = 30 * 60_000L
+
+        /**
+         * 去重窗口：商户名是占位时给 30 分钟（支付成功页会停在推荐流上反复触发），
+         * 有真实商户名时只给 20 秒（菜市场连买两摊同样东西不能被吞）。
+         */
+        internal fun dedupWindow(placeholderMerchant: Boolean): Long =
+            if (placeholderMerchant) PLACEHOLDER_WINDOW_MS else SAME_PAGE_WINDOW_MS
 
         /** 兼容旧测试：只看微信/支付宝的页面闸门 */
         internal fun isPaymentResultPage(texts: List<String>): Boolean =

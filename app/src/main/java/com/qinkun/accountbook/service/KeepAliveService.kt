@@ -108,6 +108,19 @@ class KeepAliveService : Service() {
             return
         }
 
+        // 关键闸门：只在「这次开 App 期间有过支付迹象」时提醒。
+        // 以前只看停留时长 —— 聊完天退出微信也弹「好像有一笔没记上」，天天误报。
+        // 纯聊天（reason 含"疑似聊天"）不算迹象；真支付会 success=1（上面已拦截），
+        // 只有「收了通知但没记上」的才值得提醒。
+        val appLabel = PaymentWatcher.appLabel(hit.pkg)
+        val hadSignal = runCatching {
+            Repo(this).hasPaymentSignal(appLabel, hit.leaveAt - 15 * 60_000L)
+        }.getOrDefault(false)
+        if (!hadSignal) {
+            PaymentWatcher.markHandled(this, hit.pkg, hit.leaveAt)
+            return
+        }
+
         // 首页已经挂着一张待确认卡片了，不重复叠加
         if (PaymentWatcher.pending.value != null) return
 

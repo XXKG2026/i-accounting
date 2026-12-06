@@ -25,6 +25,7 @@ class Repo(context: Context) {
     suspend fun addIfNew(tx: Transaction): Long = dao.insertIfNew(tx)
     suspend fun remove(tx: Transaction) = dao.delete(tx)
     suspend fun update(tx: Transaction) = dao.update(tx)
+    suspend fun byId(id: Long): Transaction? = dao.byId(id)
     suspend fun findDuplicate(raw: String, since: Long) = dao.findDuplicate(raw, since)
 
     suspend fun lastTxAt(): Long? = dao.lastTxAt()
@@ -63,6 +64,57 @@ class Repo(context: Context) {
     // ---- 抓取日志 ----
     fun captureLogs(limit: Int = 100) = logDao.recent(limit)
     suspend fun addCaptureLog(log: CaptureLog) = logDao.insert(log)
+
+    /**
+     * 手动操作审计：用户对账目的补录/修改/删除都记进 capture_logs。
+     *
+     * 为什么：事后复盘时「这笔金额怎么变了」是黑盒。有了它，远程拉一次库就能看到
+     * 谁在什么时候把 ¥455.05 改成了 ¥209.47。
+     * 约定：sourceApp = "手动操作"、title 以「手动」开头 —— 和自动采集的记录区分开；
+     * text 存人话摘要（App 里能读），reason 存结构化 JSON（供脚本分析）。
+     */
+    suspend fun auditManual(action: String, before: Transaction?, after: Transaction?) {
+        val ref = after ?: before ?: return
+        val human = buildString {
+            append(action)
+            before?.let { append(" 原：").append(describeTx(it)) }
+            after?.let { append(" 新：").append(describeTx(it)) }
+        }
+        val json = """{"action":"$action","before":${txJson(before)},"after":${txJson(after)}}"""
+        runCatching {
+            logDao.insert(
+                CaptureLog(
+                    at = System.currentTimeMillis(),
+                    sourceApp = "手动操作",
+                    title = "手动$action ${ref.sourceApp}",
+                    text = human.take(800),
+                    success = true,
+                    reason = json.take(900),
+                    amountCents = ref.amountCents,
+                )
+            )
+        }
+    }
+
+    private fun describeTx(tx: Transaction): String = buildString {
+        append(String.format("%.2f", tx.amountCents / 100.0))
+        append(' ').append(tx.type).append('/').append(tx.category)
+        if (tx.merchant.isNotBlank()) append(' ').append(tx.merchant)
+        if (tx.note.isNotBlank()) append(" · ").append(tx.note)
+        append(" #").append(tx.id)
+    }
+
+    private fun txJson(tx: Transaction?): String {
+        if (tx == null) return "null"
+        fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "'").replace('\n', ' ')
+        return """{"id":${tx.id},"amountCents":${tx.amountCents},"type":"${tx.type}",""" +
+            """"category":"${esc(tx.category)}","merchant":"${esc(tx.merchant)}",""" +
+            """"sourceApp":"${esc(tx.sourceApp)}","note":"${esc(tx.note)}","occurredAt":${tx.occurredAt}}"""
+    }
+
+    /** 某 App 在 since 之后有没有「不像聊天」的通知（付款提醒的闸门） */
+    suspend fun hasPaymentSignal(app: String, since: Long): Boolean =
+        runCatching { logDao.countPaymentSignalsSince(app, since) > 0 }.getOrDefault(false)
     suspend fun pruneCaptureLogs(keepDays: Int = 7) {
         logDao.prune(System.currentTimeMillis() - keepDays * 24L * 60 * 60 * 1000)
     }
