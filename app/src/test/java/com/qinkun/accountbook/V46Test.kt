@@ -1,5 +1,6 @@
 package com.qinkun.accountbook
 
+import com.qinkun.accountbook.data.CaptureIdentity
 import com.qinkun.accountbook.data.CategorySum
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.data.TransactionDao
@@ -43,7 +44,7 @@ class V46Test {
     )
 
     @Test
-    fun receiptNoticeAndPaymentPageWithin120Seconds_areOneDaoRowWithPaymentDetails() = runBlocking {
+    fun receiptNoticeAndPaymentPageWithoutSharedEvidenceRemainSeparate() = runBlocking {
         val notice = requireNotNull(
             TransactionParser.parse(meituan, receiptNoticeNodes[0], receiptNoticeNodes.drop(1))
         )
@@ -77,11 +78,11 @@ class V46Test {
         val dao = InMemoryTwinDao()
 
         assertEquals(1L, dao.insertIfNew(noticeTx))
-        assertTrue(TwinRules.isTwin(noticeTx, pageTx))
-        assertEquals(-1L, dao.insertIfNew(pageTx))
-        assertEquals("只应保留一笔", 1, dao.rows.size)
-        assertEquals("应优先留下付款页的商户", page.merchant, dao.rows.single().merchant)
-        assertEquals("应保留支付方式备注", page.note, dao.rows.single().note)
+        assertFalse("同额、近时、占位商户均不是共享订单证据", TwinRules.isTwin(noticeTx, pageTx))
+        assertEquals(2L, dao.insertIfNew(pageTx))
+        assertEquals(2, dao.rows.size)
+        assertEquals(page.merchant, dao.rows.last().merchant)
+        assertEquals(page.note, dao.rows.last().note)
     }
 
     @Test
@@ -106,7 +107,7 @@ class V46Test {
     }
 
     @Test
-    fun placeholderTwinAtNinetySeconds_isFoundByDaoCandidateWindow() = runBlocking {
+    fun placeholderPaymentsAtNinetySecondsWithoutEvidenceBothSurvive() = runBlocking {
         val first = Transaction(
             amountCents = 2800, type = TxType.EXPENSE, merchant = "美团（未识别商户）",
             sourceApp = "美团", occurredAt = 1_000_000L,
@@ -119,13 +120,13 @@ class V46Test {
         )
         val dao = InMemoryTwinDao()
         assertEquals(1L, dao.insertIfNew(first))
-        assertEquals(-1L, dao.insertIfNew(second))
-        assertEquals(1, dao.rows.size)
-        assertEquals(second.note, dao.rows.single().note)
+        assertEquals(2L, dao.insertIfNew(second))
+        assertEquals(2, dao.rows.size)
+        assertEquals(second.note, dao.rows.last().note)
     }
 
     @Test
-    fun placeholderTwinIsNotHiddenByCloserSameAmountCandidates() = runBlocking {
+    fun unprovenPlaceholderPaymentSurvivesOtherSameAmountCandidates() = runBlocking {
         val first = Transaction(
             amountCents = 2800, type = TxType.EXPENSE, merchant = "美团（未识别商户）",
             sourceApp = "美团", occurredAt = 1_000_000L,
@@ -147,8 +148,8 @@ class V46Test {
             rawText = paymentReceiptNodes.joinToString(" / "),
         )
 
-        assertEquals(-1L, dao.insertIfNew(second))
-        assertEquals(7, dao.rows.size)
+        assertEquals(8L, dao.insertIfNew(second))
+        assertEquals(8, dao.rows.size)
         assertEquals(second.note, dao.rows.first { it.merchant == "美团" }.note)
     }
 
@@ -173,14 +174,22 @@ class V46Test {
     private class InMemoryTwinDao : TransactionDao {
         val rows = mutableListOf<Transaction>()
         private var nextId = 1L
+        private val identities = mutableMapOf<String, Long>()
+        override suspend fun findIdentity(identity: String): Transaction? = identities[identity]?.let { byId(it) }
+        override suspend fun moveIdentities(fromId: Long, targetId: Long) {
+            identities.entries.filter { it.value == fromId }.forEach { it.setValue(targetId) }
+        }
+        override suspend fun orderIdentities(id: Long): List<String> = identities.filter { it.value == id && it.key.startsWith("order:") }.keys.toList()
+        override suspend fun insertIdentity(identity: CaptureIdentity): Long {
+            if (identities.containsKey(identity.identity)) return -1L
+            identities[identity.identity] = identity.transactionId
+            return identities.size.toLong()
+        }
 
         override fun all(): Flow<List<Transaction>> = emptyFlow()
         override fun between(from: Long, to: Long): Flow<List<Transaction>> = emptyFlow()
         override fun sumByType(type: TxType, from: Long, to: Long): Flow<Long> = emptyFlow()
         override fun groupByCategory(type: TxType, from: Long, to: Long): Flow<List<CategorySum>> = emptyFlow()
-
-        override suspend fun findDuplicate(raw: String, since: Long): Transaction? =
-            rows.firstOrNull { it.rawText == raw && it.occurredAt > since }
 
         override suspend fun findTwinCandidates(
             amount: Long, from: Long, to: Long, center: Long

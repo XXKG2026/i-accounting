@@ -15,6 +15,75 @@ class TransactionParserTest {
     private fun p(pkg: String, title: String, vararg texts: String) =
         TransactionParser.parse(pkg, title, texts.toList())
 
+    @Test
+    fun failedPaymentIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "支付失败，付款金额19.90元"))
+    }
+
+    @Test
+    fun unfinishedPaymentIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "付款金额19.90元，支付未完成"))
+    }
+
+    @Test
+    fun cancelledPaymentIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "交易已取消，付款金额19.90元"))
+    }
+
+    @Test
+    fun failedRefundDoesNotCancelSuccessfulPayment() {
+        val r = p("com.eg.android.AlipayGphone", "交易提醒", "支付成功，付款金额19.90元，退款失败")
+        assertNotNull(r)
+        assertEquals(1990L, r!!.amountCents)
+        assertEquals(TxType.EXPENSE, r.type)
+    }
+
+    @Test
+    fun cancelledOrderIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "订单已取消，付款金额19.90元"))
+    }
+
+    @Test
+    fun explicitFailedPaymentStatusIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "付款金额19.90元，支付状态：失败"))
+    }
+
+    @Test
+    fun unpaidPaymentIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "尚未支付，付款金额19.90元"))
+    }
+
+    @Test
+    fun paymentInProgressIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "支付处理中，付款金额19.90元"))
+    }
+
+    @Test
+    fun closedTradeIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "交易已关闭，付款金额19.90元"))
+    }
+
+    @Test
+    fun unsuccessfulPaymentIsNotATransaction() {
+        assertNull(p("com.eg.android.AlipayGphone", "交易提醒", "支付未成功，付款金额19.90元"))
+    }
+
+    @Test
+    fun unsuccessfulBenefitDoesNotCancelSuccessfulPayment() {
+        val r = p("com.eg.android.AlipayGphone", "交易提醒", "支付成功，付款金额19.90元，优惠券发放失败")
+        assertNotNull(r)
+        assertEquals(1990L, r!!.amountCents)
+        assertEquals(TxType.EXPENSE, r.type)
+    }
+
+    @Test
+    fun unfinishedRefundDoesNotCancelSuccessfulPayment() {
+        val r = p("com.eg.android.AlipayGphone", "交易提醒", "支付成功，付款金额19.90元，退款未完成")
+        assertNotNull(r)
+        assertEquals(1990L, r!!.amountCents)
+        assertEquals(TxType.EXPENSE, r.type)
+    }
+
     // ---------- 支出 ----------
     @Test
     fun meituan_expense() {

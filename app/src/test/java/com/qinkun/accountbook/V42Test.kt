@@ -162,8 +162,8 @@ class V42Test {
             File("src/main/res/xml/accessibility_service_config.xml"),
             File("app/src/main/res/xml/accessibility_service_config.xml"),
         ).first { it.exists() }
-        val pkgs = Regex("""packageNames="([^"]+)"""").find(f.readText())!!.groupValues[1].split(",").map { it.trim() }.toSet()
-        assertEquals(ScreenPageParser.SCREEN_APPS.keys, pkgs)
+        // App-switch events must reach the service; node collection remains allowlisted in code.
+        assertFalse(f.readText().contains("android:packageNames="))
         // 页面上的来源名必须和通知那边一致，统计才不会把「美团」拆成两个
         ScreenPageParser.SCREEN_APPS.forEach { (pkg, name) -> assertEquals(name, TransactionParser.APP_NAMES[pkg]) }
     }
@@ -174,10 +174,10 @@ class V42Test {
         Transaction(amountCents = cents, type = TxType.EXPENSE, category = "其他", merchant = merchant, sourceApp = app, occurredAt = at, note = note, rawText = raw)
 
     @Test
-    fun taobao_page_and_alipay_notice_are_one() {
+    fun taobao_page_and_alipay_notice_without_order_evidence_remain_independent() {
         val notice = tx("支付宝", "支付宝（未识别商户）", 1_000_000L, raw = "交易提醒 你有一笔32.50元的支出")
         val page = tx("淘宝", "淘宝闪购", 1_009_000L, note = "淘宝闪购 · 花呗", raw = "[淘宝 付款页] 支付成功 / ¥32.50")
-        assertTrue(TwinRules.isTwin(notice, page))
+        assertFalse(TwinRules.isTwin(notice, page))
         val m = TwinRules.merge(notice, page)
         assertEquals("淘宝", m.sourceApp)
         assertEquals("淘宝闪购", m.merchant)
@@ -198,7 +198,7 @@ class V42Test {
 
     @Test
     fun same_app_rules_kept() {
-        assertTrue(TwinRules.isTwin(tx("微信", "老王面馆", 0), tx("微信", "", 1_000)))
+        assertFalse(TwinRules.isTwin(tx("微信", "老王面馆", 0), tx("微信", "", 1_000)))
         // 菜市场连买两把同价的菜，商户不同 → 两笔
         assertFalse(TwinRules.isTwin(tx("微信", "张记菜摊", 0), tx("微信", "李记菜摊", 15_000)))
         assertFalse(TwinRules.isTwin(tx("微信", "老王", 0), tx("微信", "老王", 0).copy(type = TxType.INCOME)))

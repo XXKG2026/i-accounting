@@ -22,11 +22,11 @@ class Repo(context: Context) {
     suspend fun add(tx: Transaction) = dao.insert(tx)
     suspend fun addAll(list: List<Transaction>) = dao.insertAll(list)
     suspend fun allOnce(): List<Transaction> = dao.allOnce()
-    suspend fun addIfNew(tx: Transaction): Long = dao.insertIfNew(tx)
+    suspend fun addIfNew(tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx)): Long =
+        dao.insertIfNew(tx, eventId = eventId, orderKeys = orderKeys)
     suspend fun remove(tx: Transaction) = dao.delete(tx)
     suspend fun update(tx: Transaction) = dao.update(tx)
     suspend fun byId(id: Long): Transaction? = dao.byId(id)
-    suspend fun findDuplicate(raw: String, since: Long) = dao.findDuplicate(raw, since)
 
     suspend fun lastTxAt(): Long? = dao.lastTxAt()
 

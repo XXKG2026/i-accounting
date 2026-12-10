@@ -44,6 +44,27 @@ class ImportTest {
         assertNull(Backup.parseYuanToCents("12.34.56"))
     }
 
+    @Test fun amount_rejects_infinity() = assertNull(Backup.parseYuanToCents("Infinity"))
+    @Test fun amount_rejects_nan() = assertNull(Backup.parseYuanToCents("NaN"))
+    @Test fun amount_rejects_negative_infinity() = assertNull(Backup.parseYuanToCents("-Infinity"))
+    @Test fun amount_rejects_huge_exponent() = assertNull(Backup.parseYuanToCents("1e100"))
+    @Test fun amount_rejects_tiny_exponent() = assertNull(Backup.parseYuanToCents("1e-100"))
+    @Test fun amount_rejects_positive_overflow() = assertNull(Backup.parseYuanToCents("92233720368547758.08"))
+    @Test fun amount_rejects_negative_overflow() = assertNull(Backup.parseYuanToCents("-92233720368547758.09"))
+    @Test fun amount_rejects_unrepresentable_absolute_value() = assertNull(Backup.parseYuanToCents("-92233720368547758.08"))
+
+    @Test
+    fun amount_preserves_exact_long_boundary_without_double_rounding() {
+        assertEquals(Long.MAX_VALUE, Backup.parseYuanToCents("92233720368547758.07"))
+        assertEquals(-Long.MAX_VALUE, Backup.parseYuanToCents("-92233720368547758.07"))
+    }
+
+    @Test
+    fun amount_accepts_ordinary_scientific_notation_from_spreadsheets() {
+        assertEquals(1999L, Backup.parseYuanToCents("1.999E1"))
+        assertEquals(1L, Backup.parseYuanToCents("1E-2"))
+    }
+
     // ---------------- 日期：Excel 序列号 ----------------
 
     @Test

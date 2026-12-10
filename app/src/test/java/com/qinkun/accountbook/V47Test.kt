@@ -50,12 +50,11 @@ class V47Test {
     }
 
     @Test
-    fun bothPlaceholdersAt90Seconds_areOnePayment() {
-        // 线上那笔的形状：回执侧商户「美团（未识别商户）」、付款页侧「美团」，间隔 9.8 秒；
-        // 放宽后 90 秒也应当合并（同一笔的两个通道，不会有两笔同额都缺商户名的巧合）
+    fun bothPlaceholdersAt90SecondsWithoutEvidenceAreIndependent() {
+        // 两次同额付款都可能缺商户；这份原文没有共享订单/事件证据，必须保留。
         val receipt = tx(2800, "美团（未识别商户）", 0, note = "")
         val page = tx(2800, "美团", 90_000, note = "美团 付款 · 招商银行信用卡(7161)")
-        assertTrue("双方都是占位名 → 120 秒内算同一笔", TwinRules.isTwin(receipt, page))
+        assertFalse("占位商户不是同一订单的证据", TwinRules.isTwin(receipt, page))
     }
 
     @Test

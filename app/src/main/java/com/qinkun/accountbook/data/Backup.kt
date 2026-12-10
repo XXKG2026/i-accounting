@@ -5,7 +5,14 @@ import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Date
 import java.util.Locale
 
@@ -21,6 +28,14 @@ import java.util.Locale
 object Backup {
 
     private const val TAG = "Backup"
+
+    private data class ImportKey(val second: Long, val cents: Long, val type: TxType, val merchant: String)
+
+    private fun parseDirection(raw: String): TxType? = when (raw.trim()) {
+        "支出" -> TxType.EXPENSE
+        "收入" -> TxType.INCOME
+        else -> null
+    }
 
     /** CSV 列顺序，导入导出都以它为准 */
     private val HEADER = listOf(
@@ -65,14 +80,15 @@ object Backup {
     /**
      * 导入 CSV。
      *
-     * 去重规则：同一秒 + 同金额 + 同商户 视为已存在 —— 反复导入同一个文件
-     * 不会产生重复流水。这也让"导出→改分类→再导入"能当备份还原用。
+     * 去重规则：同一秒 + 同金额 + 同方向 + 同商户 视为已存在 —— 反复导入同一个文件
+     * 不会产生重复流水。已存在的记录保持原样，不恢复其分类修改。
      */
     suspend fun importCsv(ctx: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         val repo = Repo(ctx)
         var added = 0
         var skipped = 0
         var failed = 0
+        var nonAccounting = 0
 
         val lines = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readLines() }
             ?: return@withContext ImportResult(message = "打不开文件")
@@ -83,7 +99,7 @@ object Backup {
         val start = if (lines.first().contains("金额") || lines.first().contains("时间")) 1 else 0
 
         val existing = repo.allOnce()
-            .map { Triple(it.occurredAt / 1000, it.amountCents, it.merchant) }
+            .map { ImportKey(it.occurredAt / 1000, it.amountCents, it.type, it.merchant) }
             .toHashSet()
 
         for (raw in lines.drop(start)) {
@@ -91,14 +107,16 @@ object Backup {
             val cols = CsvCodec.parseLine(raw)
             if (cols.size < 5) { failed++; continue }
 
-            val at = runCatching { FMT.parse(cols[0].trim())?.time }.getOrNull()
+            val at = parseLooseDate(cols[0])
             val cents = parseYuanToCents(cols[1])
             if (at == null || cents == null || cents <= 0) { failed++; continue }
 
-            val type = if (cols[2].contains("收")) TxType.INCOME else TxType.EXPENSE
+            if (cols[2].trim() == "不计收支") { skipped++; nonAccounting++; continue }
+            val type = parseDirection(cols[2])
+            if (type == null) { failed++; continue }
             val category = cols[3]
             val merchant = cols[4]
-            val key = Triple(at / 1000, cents, merchant)
+            val key = ImportKey(at / 1000, cents, type, merchant)
             if (key in existing) { skipped++; continue }
 
             runCatching {
@@ -121,7 +139,8 @@ object Backup {
 
         ImportResult(
             added = added, skipped = skipped, failed = failed,
-            message = "新增 $added 条，跳过重复 $skipped 条" + if (failed > 0) "，格式错误 $failed 条" else "",
+            message = "新增 $added 条，跳过重复 ${skipped - nonAccounting} 条，不计收支 $nonAccounting 条" +
+                if (failed > 0) "，格式或方向错误 $failed 条" else "",
         )
     }
 
@@ -148,15 +167,15 @@ object Backup {
         return -1
     }
 
-    /**
-     * 把「元」字符串转成「分」。
-     *
-     * 必须四舍五入，不能截断：19.99 的 double 是 19.989999999999998，
-     * 乘 100 得 1998.9999999999998，`toLong()` 会截成 1998 —— 导出再导入
-     * 就少 1 分钱，而且毫无提示。CSV 和 Excel 两条路径都走这里。
-     */
-    internal fun parseYuanToCents(raw: String): Long? =
-        runCatching { Math.round(raw.trim().replace(",", "").toDouble() * 100) }.getOrNull()
+    /** 保留既有四舍五入规则，精确转成分；拒绝溢出和舍入后丢失的非零金额。 */
+    internal fun parseYuanToCents(raw: String): Long? = runCatching {
+        val yuan = BigDecimal(raw.trim().replace(",", ""))
+        val absolute = yuan.abs()
+        // 不允许 Long.MIN_VALUE，确保 Excel 路径取绝对值时也不会溢出。
+        if (absolute > BigDecimal.valueOf(Long.MAX_VALUE, 2)) return null
+        if (yuan.signum() != 0 && absolute < BigDecimal("0.005")) return null
+        yuan.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact()
+    }.getOrNull()
 
     /** Excel 把日期存成「从 1899-12-30 起的天数」，小数部分是一天中的时刻 */
     internal fun excelSerialToMillis(v: Double): Long {
@@ -185,10 +204,17 @@ object Backup {
             if (v > 30_000 && v < 80_000) return excelSerialToMillis(v)
         }
         for (pat in DATE_PATTERNS) {
-            runCatching {
-                val f = SimpleDateFormat(pat, Locale.CHINA).apply { isLenient = false }
-                f.parse(t)?.let { return it.time }
-            }
+            val result = runCatching {
+                val format = DateTimeFormatter.ofPattern(pat.replace("yyyy", "uuuu"), Locale.CHINA)
+                    .withResolverStyle(ResolverStyle.STRICT)
+                val dateTime = if (pat.contains('H')) LocalDateTime.parse(t, format)
+                    else LocalDate.parse(t, format).atStartOfDay()
+                val zone = ZoneId.systemDefault()
+                val offsets = zone.rules.getValidOffsets(dateTime)
+                if (offsets.size != 1) return@runCatching null
+                dateTime.toInstant(offsets.single()).toEpochMilli()
+            }.getOrNull()
+            if (result != null) return result
         }
         return null
     }
@@ -243,7 +269,7 @@ object Backup {
      * 导入 Excel 账单（.xlsx）。
      *
      * 表头自动识别，所以支付宝、微信、自己用表格记的账都能吃。
-     * 去重键和 CSV 导入一致：秒级时间 + 金额 + 商户。
+     * 去重键和 CSV 导入一致：秒级时间 + 金额 + 方向 + 商户。
      */
     suspend fun importXlsx(ctx: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         // 先落到缓存目录再解析：ZipInputStream 读不了用 data descriptor 写的文件
@@ -282,12 +308,13 @@ object Backup {
 
         val repo = Repo(ctx)
         val existing = repo.allOnce()
-            .map { Triple(it.occurredAt / 1000, it.amountCents, it.merchant) }
+            .map { ImportKey(it.occurredAt / 1000, it.amountCents, it.type, it.merchant) }
             .toHashSet()
 
         val batch = ArrayList<Transaction>()
         var skipped = 0
         var failed = 0
+        var nonAccounting = 0
 
         for (r in rows.drop(headIdx + 1)) {
             if (r.all { it.isBlank() }) continue
@@ -300,18 +327,18 @@ object Backup {
             val abs = kotlin.math.abs(cents)
             if (abs == 0L) { failed++; continue }
 
-            // 方向：优先看「收支」列；没有这一列（或为空）时一律按支出算 ——
-            // 记账 App 里九成是消费，宁可让用户手动改一两笔收入，也不用金额正负去猜
-            // （退款在支付宝账单里是负数，把它当收入会让月度统计虚高）。
+            // 当前账本只支持收入/支出：中性行跳过，缺失或未知方向报错，不猜测。
             val ioRaw = cell(cIo)
-            val type = if (ioRaw.contains("收")) TxType.INCOME else TxType.EXPENSE
+            if (ioRaw == "不计收支") { skipped++; nonAccounting++; continue }
+            val type = parseDirection(ioRaw)
+            if (type == null) { failed++; continue }
             // 入库用的是 ifBlank 之后的商户名，去重键必须用同一个值，
             // 否则「商户为空」的行第一次存成「导入」，第二次查重拿 "" 去比，
             // 永远对不上 —— 同一个文件导两遍就翻倍。
             val merchant = cell(cMer).ifBlank { "导入" }
             val category = mapCategory(cell(cCat), type)
 
-            val key = Triple(at / 1000, abs, merchant)
+            val key = ImportKey(at / 1000, abs, type, merchant)
             if (key in existing) { skipped++; continue }
             existing.add(key)
 
@@ -332,7 +359,7 @@ object Backup {
         if (batch.isEmpty()) {
             return@withContext ImportResult(
                 added = 0, skipped = skipped, failed = failed,
-                message = "没有新记录（跳过重复 $skipped 条，格式错误 $failed 条）",
+                message = "没有新记录（跳过重复 ${skipped - nonAccounting} 条，不计收支 $nonAccounting 条，格式或方向错误 $failed 条）",
             )
         }
 
@@ -348,7 +375,8 @@ object Backup {
 
         ImportResult(
             added = added, skipped = skipped, failed = failed,
-            message = "导入 $added 条，跳过重复 $skipped 条" + if (failed > 0) "，格式错误 $failed 条" else "",
+            message = "导入 $added 条，跳过重复 ${skipped - nonAccounting} 条，不计收支 $nonAccounting 条" +
+                if (failed > 0) "，格式或方向错误 $failed 条" else "",
         )
     }
 }

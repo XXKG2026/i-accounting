@@ -98,6 +98,11 @@ object TransactionParser {
         "转入余额宝", "转出余额宝", "零钱通转入", "转入零钱通", "理财通转入",
     )
 
+    /** 只匹配本笔支付/交易状态，不能把附属的「退款失败」当作付款失败。 */
+    private val UNSUCCESSFUL_PAYMENT = Regex(
+        """(?:支付|付款|交易|订单|扣款|收款|转账)(?:状态\s*[:：]?\s*)?(?:已|已被)?(?:失败|取消|关闭|未完成|未成功|处理中)|(?:尚未|未)(?:支付|付款)"""
+    )
+
     /**
      * 「软排除词」：单独出现时多半是广告/未成交，但如果同一条文案里
      * 有明确的成交确认，就说明它是真交易的附属说明（比如「支付成功 20 元，
@@ -152,7 +157,7 @@ object TransactionParser {
     )
 
     /** 句读切分：营销句常以逗号/句号挂在交易主句后面 */
-    private val SENTENCE_SPLIT = Regex("""[，,。;；!！\n]""")
+    private val SENTENCE_SPLIT = Regex("""[，。;；!！\n]|(?<![0-9]),|,(?![0-9])""")
 
     /**
      * 把「营销句」从通知文本里剥掉，而不是整条丢弃。
@@ -282,8 +287,26 @@ object TransactionParser {
         val app = APP_NAMES[pkg]
         if (app == null) { onFail("不在支持的 App 名单里"); return null }
 
-        val blob = (listOf(title) + texts).joinToString(" ").replace("\u00A0", " ").trim()
+        val fields = mergeFields(listOf(title) + texts)
+        val blob = fields.joinToString(" ").replace("\u00A0", " ").trim()
         if (blob.isBlank()) { onFail("通知内容为空"); return null }
+
+        val clauses = blob.split(SENTENCE_SPLIT)
+        val refundSuccess = Regex("""(?<!未)(?<!没有)(?:退款(?:已)?成功(?!后|时|才|将|会)|退款(?:已)?到账|已退款)""")
+        val refundIndex = clauses.indexOfFirst(refundSuccess::containsMatchIn)
+        val refundClause = if (refundIndex >= 0) {
+            val success = clauses[refundIndex]
+            val next = clauses.getOrNull(refundIndex + 1).orEmpty()
+            when {
+                AMOUNT_LIKE.containsMatchIn(success) -> success
+                next.contains("退款金额") && AMOUNT_LIKE.containsMatchIn(next) -> "$success，$next"
+                else -> null
+            }
+        } else null
+        if (UNSUCCESSFUL_PAYMENT.containsMatchIn(blob) && refundClause == null) {
+            onFail("交易失败、取消或未完成")
+            return null
+        }
 
         // 聊天消息会被当成流水 —— 真发生过：微信里一句「又自动进了一笔
         // 379.99 元的收入」，通知栏里出现这段话，App 就记了一笔 379.99 的收入。
@@ -317,7 +340,7 @@ object TransactionParser {
         if (blob.length > 120) { onFail("内容过长，不像支付通知"); return null }
 
         // 营销句剥离后的正文：后续所有判定都用它，rawText 仍保留原文
-        val body = stripMarketingSentences(blob)
+        val body = stripMarketingSentences(refundClause ?: blob)
 
         // 排除：软排除词遇到成交确认时放行（「支付成功 20 元，获得 1 次抽奖机会」）
         val hitExclude = EXCLUDE_WORDS.firstOrNull { body.contains(it) }
@@ -484,7 +507,7 @@ object TransactionParser {
             ) tag else baseMerchant
 
         // 备注按字段分行再挑：blob 用空格拼接，营销尾巴会和正经句子粘在一段里
-        return Parsed(cents, type, app, merchant, blob, extractNote((listOf(title) + texts).joinToString("\n")))
+        return Parsed(cents, type, app, merchant, blob, extractNote(fields.joinToString("\n")))
     }
 
     /**
@@ -622,7 +645,9 @@ object TransactionParser {
                 // v4.1：「今日第3笔收款，共计500.00元」「累计收款 2,000 元」是当日汇总，
                 // 不是这一笔。「共计」权重 60 会压过「X.XX 元」，把汇总当成本笔金额。
                 val before = text.substring(maxOf(0, m.range.first - 12), m.range.first)
-                if (SUMMARY_CONTEXT.any { before.contains(it) }) continue
+                val currentReceipt = (m.value.startsWith("成功收款") || m.value.startsWith("已成功收款")) &&
+                    Regex("""(?:今日第|今天第|当日第)\s*[0-9]+\s*笔收款[，,]\s*$""").containsMatchIn(before)
+                if (!currentReceipt && SUMMARY_CONTEXT.any { before.contains(it) }) continue
                 val d = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
                 if (d <= 0.0) continue
                 val cents = Math.round(d * 100)

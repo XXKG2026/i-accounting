@@ -11,8 +11,10 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.qinkun.accountbook.data.CaptureLog
 import com.qinkun.accountbook.data.Repo
+import com.qinkun.accountbook.data.TwinRules
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.util.PiiMasker
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +37,7 @@ import kotlinx.coroutines.launch
  *      常常就在被扔掉的那次 —— 改为「防抖」：停下来 400ms 再读，且最长 1.2 秒必读一次
  *
  * 安全边界（这段是承诺，改代码时别破坏）：
- *   1. 配置里只订阅 [ScreenPageParser.SCREEN_APPS] 里的包名
+ *   1. 只读取 [ScreenPageParser.SCREEN_APPS] 里的页面；其他 App 仅用切换事件结束会话
  *   2. 页面必须有「支付成功 / 付款成功 / 交易成功 / 下单成功」**且**有结果页特征
  *   3. 命中账单页 / 订单列表 / 聊天页关键词一律跳过
  *   4. 只取文本，不模拟点击、不注入事件、不改别家 App 的任何东西
@@ -47,8 +49,7 @@ class PaymentAccessibilityService : AccessibilityService() {
     private lateinit var repo: Repo
     private val main = Handler(Looper.getMainLooper())
 
-    private var lastSignature: String = ""
-    private var lastCaptureAt: Long = 0L
+    private val sessions = PaymentPageSession()
     private var lastRejectSig: String = ""
     private var lastRejectAt: Long = 0L
 
@@ -78,14 +79,26 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (pkg !in ScreenPageParser.SCREEN_APPS) return
+        if (pkg !in ScreenPageParser.SCREEN_APPS) {
+            // Observe app exits, but never read nodes from unsupported apps.
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isForegroundApplication(pkg)) {
+                sessions.leave()
+                pendingPkg = null
+                main.removeCallbacks(scanRunnable)
+            }
+            return
+        }
+        if (!isForegroundApplication(pkg)) return
+        sessions.observeApp(pkg)
+        // Observe exits before debounce can replace a short-lived intermediate page.
+        runCatching { collectWindowTexts(pkg) }.getOrNull()?.let { observePageBoundary(pkg, it, event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) }
 
         val now = System.currentTimeMillis()
         if (pendingPkg != pkg) { pendingPkg = pkg; pendingSince = now }
         main.removeCallbacks(scanRunnable)
         // 防抖：页面停止变化 400ms 后读一次；一直在刷（动画、倒计时）也最多等 1.2 秒
         val waited = now - pendingSince
-        if (waited >= MAX_WAIT_MS) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || waited >= MAX_WAIT_MS) {
             runScan()
         } else {
             main.postDelayed(scanRunnable, DEBOUNCE_MS)
@@ -95,16 +108,46 @@ class PaymentAccessibilityService : AccessibilityService() {
     private fun runScan() {
         val pkg = pendingPkg ?: return
         pendingPkg = null
+        if (!isForegroundApplication(pkg)) return
         val nodes = runCatching { collectWindowTexts(pkg) }.getOrElse {
             Log.e(TAG, "读页面失败", it); return
         }
         if (nodes.isEmpty()) return
 
+        observePageBoundary(pkg, nodes)
         when (val out = ScreenPageParser.analyze(pkg, nodes)) {
             ScreenPageParser.Outcome.NotResultPage -> Unit
             is ScreenPageParser.Outcome.Rejected -> logRejected(pkg, out)
             is ScreenPageParser.Outcome.Ok -> save(pkg, out.parsed)
         }
+    }
+
+    private fun observePageBoundary(pkg: String, nodes: List<String>, windowTransition: Boolean = false) {
+        if (nodes.isEmpty()) return // A transient unreadable window is not evidence of navigation.
+        val recommendation = nodes.any { text ->
+            listOf("推荐", "猜你喜欢", "到手价", "已售", "月售", "回购", "种草", "加入购物车", "不感兴趣").any(text::contains)
+        }
+        val explicitNavigation = ScreenPageParser.hasBlockingNavigation(nodes) || nodes.any { text ->
+            listOf("搜索商品", "搜索账单", "全部账单", "全部订单", "我的订单", "发消息", "按住说话").any(text::contains)
+        }
+        when (val out = ScreenPageParser.analyze(pkg, nodes)) {
+            ScreenPageParser.Outcome.NotResultPage -> if (explicitNavigation || (!hasSuccessAnchor(nodes) && (windowTransition || !recommendation))) sessions.leavePage(pkg)
+            is ScreenPageParser.Outcome.Rejected -> if (
+                explicitNavigation || out.reason.startsWith("像账单/订单列表/聊天") ||
+                (!recommendation && out.reason.startsWith("像账单/文章"))
+            ) sessions.leavePage(pkg)
+            is ScreenPageParser.Outcome.Ok -> Unit
+        }
+    }
+
+    /** Package metadata only: overlays and background callbacks are not app exits. */
+    private fun isForegroundApplication(pkg: String): Boolean {
+        val currentWindows = windows.orEmpty()
+        if (currentWindows.isNotEmpty()) return currentWindows.any { window ->
+            window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                (window.isActive || window.isFocused) && window.root?.packageName?.toString() == pkg
+        }
+        return rootInActiveWindow?.packageName?.toString() == pkg
     }
 
     /** 当前属于这个包的所有窗口的文本（收银台常是弹窗，不在 rootInActiveWindow 里） */
@@ -161,17 +204,10 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     private fun save(pkg: String, parsed: TransactionParser.Parsed) {
         val now = System.currentTimeMillis()
-        val sig = "$pkg:${parsed.amountCents}:${parsed.merchant}"
-        // 20 秒：页面重绘的重复回调挡得住，而菜市场连买两摊同样的东西不会被吞。
-        // 但商户名是占位（空 / 退化成 App 名 / 未识别）时放宽到 30 分钟：
-        // 京东这类「支付成功」页会一直停在推荐商品流上滚动，同一笔在 7 分钟后又
-        // 触发一次（页面内容变了，原文去重也拦不住），实测记成两笔同额支出。
-        val placeholderMerchant = parsed.merchant.isBlank() ||
-            parsed.merchant.contains("未识别") || parsed.merchant == parsed.sourceApp
-        val window = dedupWindow(placeholderMerchant)
-        if (sig == lastSignature && now - lastCaptureAt < window) return
-        lastSignature = sig
-        lastCaptureAt = now
+        val evidenceTx = Transaction(amountCents = parsed.amountCents, type = parsed.type,
+            merchant = parsed.merchant, sourceApp = parsed.sourceApp, rawText = parsed.rawText)
+        val orders = TwinRules.orderKeys(evidenceTx)
+        val ticket = sessions.begin(pkg, orders, parsed.amountCents, parsed.type) ?: return
 
         scope.launch {
             runCatching {
@@ -180,19 +216,27 @@ class PaymentAccessibilityService : AccessibilityService() {
                     ?: TransactionParser.guessCategory(
                         parsed.sourceApp, parsed.merchant, parsed.rawText, parsed.type
                     )
-                val id = repo.addIfNew(
-                    Transaction(
-                        amountCents = parsed.amountCents,
-                        type = parsed.type,
-                        category = category,
-                        merchant = maskedMerchant,
-                        sourceApp = parsed.sourceApp,
-                        note = PiiMasker.mask(parsed.note),
-                        occurredAt = now,
-                        rawText = PiiMasker.mask(parsed.rawText),
+                var isDup = true
+                do {
+                    val ordersToSave = sessions.ordersToSave(ticket)
+                    val id = repo.addIfNew(
+                        Transaction(
+                            amountCents = parsed.amountCents,
+                            type = parsed.type,
+                            category = category,
+                            merchant = maskedMerchant,
+                            sourceApp = parsed.sourceApp,
+                            note = PiiMasker.mask(parsed.note),
+                            occurredAt = now,
+                            rawText = PiiMasker.mask(parsed.rawText),
+                        ),
+                        eventId = ticket.eventId,
+                        orderKeys = ordersToSave,
                     )
-                )
-                val isDup = id < 0
+                    if (id >= 0) isDup = false
+                    // Commit the page only after the ledger/identity transaction returns. Drain
+                    // evidence arriving during that write through the same persisted event ID.
+                } while (sessions.finish(ticket, committed = true, savedOrders = ordersToSave))
                 val yuan = String.format("%.2f", parsed.amountCents / 100.0)
 
                 repo.addCaptureLog(
@@ -201,7 +245,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                         title = "付款页（无障碍）",
                         text = PiiMasker.mask(parsed.rawText),
                         success = !isDup,
-                        reason = if (isDup) "和通知抓到的是同一笔，已合并" else "支出 ¥$yuan · $category · ${parsed.merchant}",
+                        reason = if (isDup) "同一采集事件或明确订单证据，已处理" else "支出 ¥$yuan · $category · ${parsed.merchant}",
                         amountCents = if (isDup) 0 else parsed.amountCents,
                     )
                 )
@@ -212,7 +256,10 @@ class PaymentAccessibilityService : AccessibilityService() {
                     PaymentWatcher.clearPending(applicationContext)
                     Log.i(TAG, "无障碍记账: ${parsed.sourceApp} ¥$yuan ${parsed.merchant} → $category")
                 }
-            }.onFailure { Log.e(TAG, "无障碍入库失败", it) }
+            }.onFailure {
+                sessions.fail(ticket)
+                Log.e(TAG, "无障碍入库失败", it)
+            }
         }
     }
 
@@ -231,18 +278,9 @@ class PaymentAccessibilityService : AccessibilityService() {
         private const val MAX_DEPTH = 40
         private const val MAX_NODES = 160
 
-        /** 同一页面的重复回调窗口（有真实商户名时）——菜市场连买两摊同样东西不被吞 */
-        private const val SAME_PAGE_WINDOW_MS = 20_000L
-
-        /** 商户名是占位时（支付成功页停在推荐流上滚动），同额同 App 的重复窗口 */
-        private const val PLACEHOLDER_WINDOW_MS = 30 * 60_000L
-
-        /**
-         * 去重窗口：商户名是占位时给 30 分钟（支付成功页会停在推荐流上反复触发），
-         * 有真实商户名时只给 20 秒（菜市场连买两摊同样东西不能被吞）。
-         */
-        internal fun dedupWindow(placeholderMerchant: Boolean): Long =
-            if (placeholderMerchant) PLACEHOLDER_WINDOW_MS else SAME_PAGE_WINDOW_MS
+        private fun hasSuccessAnchor(nodes: List<String>): Boolean = nodes.any { text ->
+            listOf("支付成功", "付款成功", "交易成功", "下单成功", "已支付", "已付款").any(text::contains)
+        }
 
         /** 兼容旧测试：只看微信/支付宝的页面闸门 */
         internal fun isPaymentResultPage(texts: List<String>): Boolean =

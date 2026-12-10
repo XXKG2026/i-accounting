@@ -22,9 +22,6 @@ interface TransactionDao {
     @Query("SELECT category, COALESCE(SUM(amountCents), 0) AS total FROM transactions WHERE type = :type AND occurredAt BETWEEN :from AND :to GROUP BY category ORDER BY total DESC")
     fun groupByCategory(type: TxType, from: Long, to: Long): Flow<List<CategorySum>>
 
-    @Query("SELECT * FROM transactions WHERE rawText = :raw AND occurredAt > :since LIMIT 1")
-    suspend fun findDuplicate(raw: String, since: Long): Transaction?
-
     /** 同金额、时间相邻的候选（不限来源 App，由 [TwinRules] 判定是不是同一笔） */
     @Query(
         """SELECT * FROM transactions
@@ -44,29 +41,74 @@ interface TransactionDao {
     @Insert
     suspend fun insertAll(list: List<Transaction>): List<Long>
 
-    /**
-     * 查重 + 插入放在同一个事务里，避免两条并发通知同时通过查重。
-     * 返回 -1 表示判定为重复、未插入。
-     */
+    @Query("SELECT t.* FROM transactions t INNER JOIN capture_identities c ON c.transactionId = t.id WHERE c.identity = :identity LIMIT 1")
+    suspend fun findIdentity(identity: String): Transaction?
+
+    @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'order:%'")
+    suspend fun orderIdentities(id: Long): List<String>
+
+    @Query("UPDATE capture_identities SET transactionId = :targetId WHERE transactionId = :fromId")
+    suspend fun moveIdentities(fromId: Long, targetId: Long)
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
+    suspend fun insertIdentity(identity: CaptureIdentity): Long
+
+    /** Event replay and explicit order aliases are registered atomically with the business write. */
     @androidx.room.Transaction
-    suspend fun insertIfNew(tx: Transaction, windowMs: Long = 5 * 60_000): Long {
-        // 第一级：原文相同 → 肯定是同一条通知的重发
-        if (findDuplicate(tx.rawText, tx.occurredAt - windowMs) != null) return -1L
-
-        // 第二级：两条通道各抓一次（同 App 的页面+通知，或淘宝页面+支付宝通知）
-        val twin = findTwinCandidates(
-            tx.amountCents,
-            tx.occurredAt - TwinRules.SAME_APP_PLACEHOLDER_WINDOW_MS,
-            tx.occurredAt + TwinRules.SAME_APP_PLACEHOLDER_WINDOW_MS,
-            tx.occurredAt,
-        ).firstOrNull { TwinRules.isTwin(it, tx) }
-
-        if (twin != null) {
-            // 绝不新增一条；已存在的那条用新的补全
-            update(TwinRules.merge(twin, tx))
+    suspend fun insertIfNew(
+        tx: Transaction,
+        eventId: String? = null,
+        orderKeys: Set<String> = TwinRules.orderKeys(tx),
+    ): Long {
+        // Text (including the empty string), merchant and time are not collection identities.
+        var eventKey = eventId?.takeIf { it.isNotBlank() }?.let {
+            "event:${tx.sourceApp}:${tx.type}:${tx.amountCents}:${TwinRules.digest(it)}"
+        }
+        val orders = orderKeys.map { "order:${tx.type}:${tx.amountCents}:$it" }
+        val orderPrefix = "order:${tx.type}:${tx.amountCents}:"
+        suspend fun conflictsWith(existing: Transaction): Boolean = TwinRules.conflictingOrderKeys(
+            orderIdentities(existing.id).filter { it.startsWith(orderPrefix) }.map { it.removePrefix(orderPrefix) }.toSet(), orderKeys,
+        )
+        var previousEvent = eventKey?.let { findIdentity(it) }
+        if (previousEvent != null && conflictsWith(previousEvent)) {
+            // Some apps update one notification slot without changing its post time. A different
+            // complete order in the same namespace is explicit evidence of another payment.
+            eventKey += ":order-revision:" + TwinRules.digest(orderKeys.sorted().joinToString("|"))
+            previousEvent = findIdentity(eventKey!!)
+        }
+        val replay = previousEvent
+        if (replay != null) {
+            // A repeat callback may supply an order number that was absent on first render.
+            val owners = orders.mapNotNull { findIdentity(it) }
+            val other = owners.filter { it.id != replay.id }.distinctBy { it.id }.singleOrNull()
+            if (other != null && owners.all { it.id == other.id } &&
+                TwinRules.compatibleEvidence(replay, other) && !conflictsWith(other) &&
+                !TwinRules.conflictingOrderKeys(
+                    orderIdentities(replay.id).map { it.removePrefix(orderPrefix) }.toSet(),
+                    orderIdentities(other.id).map { it.removePrefix(orderPrefix) }.toSet(),
+                )) {
+                // Explicit late evidence can reconcile two captures already committed in either
+                // order. Move every replay alias before removing the redundant ledger row.
+                update(TwinRules.merge(TwinRules.merge(replay, other), tx))
+                moveIdentities(other.id, replay.id)
+                deleteById(other.id)
+                orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
+            } else if (owners.all { it.id == replay.id }) {
+                orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
+                if (TwinRules.compatibleEvidence(replay, tx)) update(TwinRules.merge(replay, tx))
+            }
             return -1L
         }
-        return insert(tx)
+        val matches = orders.mapNotNull { findIdentity(it) }.distinctBy { it.id }
+        // Contradictory aliases must not silently select whichever order happened to be first.
+        val candidate = matches.singleOrNull()
+        val twin = candidate?.takeIf { TwinRules.compatibleEvidence(it, tx) && !conflictsWith(it) }
+        val id = if (twin != null) {
+            update(TwinRules.merge(twin, tx))
+            twin.id
+        } else insert(tx)
+        (orders + listOfNotNull(eventKey)).forEach { insertIdentity(CaptureIdentity(it, id)) }
+        return if (twin != null) -1L else id
     }
 
     /**

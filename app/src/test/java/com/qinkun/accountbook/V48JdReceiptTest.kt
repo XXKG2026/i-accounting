@@ -1,7 +1,7 @@
 package com.qinkun.accountbook
 
 import com.qinkun.accountbook.data.TxType
-import com.qinkun.accountbook.service.PaymentAccessibilityService
+import com.qinkun.accountbook.service.PaymentPageSession
 import com.qinkun.accountbook.service.ScreenPageParser
 import com.qinkun.accountbook.service.TransactionParser
 import org.junit.Assert.assertEquals
@@ -83,13 +83,20 @@ class V48JdReceiptTest {
     }
 
     @Test
-    fun `同额同App在无真实商户名时去重窗口放宽到30分钟`() {
-        assertEquals(30 * 60_000L, PaymentAccessibilityService.dedupWindow(true))
+    fun `占位商户页面滚动始终属于已提交的同一个会话`() {
+        val sessions = PaymentPageSession()
+        val page = requireNotNull(sessions.begin("com.jingdong.app.mall", emptySet()))
+        sessions.finish(page, committed = true)
+        org.junit.Assert.assertNull(sessions.begin("com.jingdong.app.mall", emptySet()))
     }
 
     @Test
-    fun `有真实商户名时去重窗口仍是20秒，菜市场连买不被吞`() {
-        assertEquals(20_000L, PaymentAccessibilityService.dedupWindow(false))
+    fun `同金额新付款页面会话不受旧页面屏蔽`() {
+        val sessions = PaymentPageSession()
+        val page = requireNotNull(sessions.begin("com.jingdong.app.mall", emptySet()))
+        sessions.finish(page, committed = true)
+        sessions.leavePage("com.jingdong.app.mall")
+        org.junit.Assert.assertNotNull(sessions.begin("com.jingdong.app.mall", emptySet()))
     }
 
     @Test

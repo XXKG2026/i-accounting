@@ -19,7 +19,7 @@ object ScreenPageParser {
 
     private const val MEITUAN_PACKAGE_PREFIX = "com.sankuai.meituan"
 
-    /** 订阅了无障碍事件的 App。必须和 res/xml/accessibility_service_config.xml 的 packageNames 一致 */
+    /** 允许读取页面文字的 App；其他 App 只观察窗口切换来结束付款会话 */
     val SCREEN_APPS: Map<String, String> = linkedMapOf(
         "com.tencent.mm" to "微信",
         "com.eg.android.AlipayGphone" to "支付宝",
@@ -92,6 +92,10 @@ object ScreenPageParser {
         "全部订单", "我的订单", "待付款", "待收货", "待评价", "申请售后", "退款/售后",
         "确认收货", "再来一单", "再次购买", "订单列表",
     )
+
+    /** Navigation evidence is evaluated even when a partial page lacks result hints. */
+    internal fun hasBlockingNavigation(nodes: List<String>): Boolean =
+        nodes.any { text -> HARD_BLOCK.any(text::contains) }
 
     /**
      * 软黑名单：单独出现多半不是结果页，但微信付款成功页常带「关注公众号」勾选框、

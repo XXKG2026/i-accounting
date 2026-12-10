@@ -7,6 +7,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.qinkun.accountbook.data.CaptureLog
 import com.qinkun.accountbook.data.Repo
+import com.qinkun.accountbook.data.TwinRules
 import com.qinkun.accountbook.data.Transaction
 import com.qinkun.accountbook.util.PiiMasker
 import kotlinx.coroutines.CoroutineScope
@@ -110,7 +111,15 @@ class NotifyListener : NotificationListenerService() {
                         note = PiiMasker.mask(parsed.note),
                         occurredAt = at,
                         rawText = PiiMasker.mask(fullText.joinToString(" / ").take(MAX_RAW_CHARS)),
-                    )
+                    ),
+                    // Notification slots may be reused. The post time distinguishes a new posting
+                    // from another callback for the same posting; direction/source/amount are
+                    // additionally scoped by the DAO. No identity is guessed for invalid times.
+                    eventId = if (sbn.postTime > 0) "notification:$pkg:${sbn.key}:${sbn.postTime}" else null,
+                    orderKeys = TwinRules.orderKeys(Transaction(
+                        amountCents = parsed.amountCents, type = parsed.type,
+                        sourceApp = parsed.sourceApp, rawText = fullText.joinToString(" / "),
+                    )),
                 )
 
                 val isDup = id < 0
@@ -121,7 +130,7 @@ class NotifyListener : NotificationListenerService() {
                         at = at, sourceApp = appName,
                         title = logTitle, text = logText,
                         success = !isDup,
-                        reason = if (isDup) "重复通知，已跳过（5 分钟内同文本）"
+                        reason = if (isDup) "同一采集事件或明确订单证据，已处理"
                                  else "$dir ¥$yuan · $category",
                         amountCents = if (isDup) 0 else parsed.amountCents,
                     )
