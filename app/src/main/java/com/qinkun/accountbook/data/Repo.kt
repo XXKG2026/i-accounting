@@ -22,8 +22,8 @@ class Repo(context: Context) {
     suspend fun add(tx: Transaction) = dao.insert(tx)
     suspend fun addAll(list: List<Transaction>) = dao.insertAll(list)
     suspend fun allOnce(): List<Transaction> = dao.allOnce()
-    suspend fun addIfNew(tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx)): Long =
-        dao.insertIfNew(tx, eventId = eventId, orderKeys = orderKeys)
+    suspend fun addIfNew(tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx), channel: CaptureChannel? = null): Long =
+        dao.insertIfNew(tx, eventId = eventId, orderKeys = orderKeys, channel = channel)
     suspend fun remove(tx: Transaction) = dao.delete(tx)
     suspend fun update(tx: Transaction) = dao.update(tx)
     suspend fun byId(id: Long): Transaction? = dao.byId(id)

@@ -12,6 +12,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.qinkun.accountbook.data.CaptureChannel
 import com.qinkun.accountbook.data.CaptureLog
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.TwinRules
@@ -230,6 +231,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                             occurredAt = now,
                             rawText = PiiMasker.mask(parsed.rawText),
                         ),
+                        channel = if (pkg == "com.eg.android.AlipayGphone") CaptureChannel.ALIPAY_RESULT_PAGE else null,
                         eventId = ticket.eventId,
                         orderKeys = ordersToSave,
                     )

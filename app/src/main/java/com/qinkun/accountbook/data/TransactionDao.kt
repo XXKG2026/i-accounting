@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.abs
 
 @Dao
 interface TransactionDao {
@@ -47,11 +48,20 @@ interface TransactionDao {
     @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'order:%'")
     suspend fun orderIdentities(id: Long): List<String>
 
+    @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'channel:%'")
+    suspend fun channelIdentities(id: Long): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM capture_identities WHERE identity = :identity)")
+    suspend fun hasIdentity(identity: String): Boolean
+
     @Query("UPDATE capture_identities SET transactionId = :targetId WHERE transactionId = :fromId")
     suspend fun moveIdentities(fromId: Long, targetId: Long)
 
     @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
     suspend fun insertIdentity(identity: CaptureIdentity): Long
+
+    @Insert
+    suspend fun insertCaptureDiagnostic(log: CaptureLog): Long
 
     /** Event replay and explicit order aliases are registered atomically with the business write. */
     @androidx.room.Transaction
@@ -59,10 +69,37 @@ interface TransactionDao {
         tx: Transaction,
         eventId: String? = null,
         orderKeys: Set<String> = TwinRules.orderKeys(tx),
+        channel: CaptureChannel? = null,
     ): Long {
         // Text (including the empty string), merchant and time are not collection identities.
         var eventKey = eventId?.takeIf { it.isNotBlank() }?.let {
             "event:${tx.sourceApp}:${tx.type}:${tx.amountCents}:${TwinRules.digest(it)}"
+        }
+        // Legacy callers and captures without a durable event ID cannot use the heuristic.
+        val captureChannel = channel?.takeIf { tx.sourceApp == "支付宝" && eventKey != null }
+        suspend fun canAttach(existing: Transaction): Boolean = captureChannel == null ||
+            channelIdentities(existing.id).none { it.split(':')[1] == captureChannel.name }
+        suspend fun withinChannelWindow(existing: Transaction): Boolean {
+            if (captureChannel == null) return true
+            val identities = channelIdentities(existing.id)
+            if (identities.isEmpty()) return true // Preserve explicit-order compatibility for legacy rows.
+            val times = identities.map { it.split(':')[2].toLong() } + tx.occurredAt
+            return times.max() - times.min() <= CaptureChannel.WINDOW_MS
+        }
+        suspend fun markChannel(id: Long) {
+            if (captureChannel != null && canAttach(tx.copy(id = id))) {
+                val digest = TwinRules.digest(eventId!!)
+                val identity = "channel:${captureChannel.name}:${tx.occurredAt}:$digest" +
+                    if (TwinRules.hasAmbiguousOrders(tx)) ":blocked" else ""
+                if (!hasIdentity(identity)) insertIdentity(CaptureIdentity(identity, id))
+            }
+        }
+        suspend fun mergeCapture(existing: Transaction, fresh: Transaction): Transaction {
+            val merged = TwinRules.merge(existing, fresh)
+            // There is no reliable legacy flag distinguishing an automatic category from a user's
+            // choice (including “其他”). Preserve the saved category for tracked Alipay captures.
+            return if (captureChannel != null || channelIdentities(existing.id).isNotEmpty())
+                merged.copy(category = existing.category) else merged
         }
         val orders = orderKeys.map { "order:${tx.type}:${tx.amountCents}:$it" }
         val orderPrefix = "order:${tx.type}:${tx.amountCents}:"
@@ -83,30 +120,59 @@ interface TransactionDao {
             val other = owners.filter { it.id != replay.id }.distinctBy { it.id }.singleOrNull()
             if (other != null && owners.all { it.id == other.id } &&
                 TwinRules.compatibleEvidence(replay, other) && !conflictsWith(other) &&
+                channelIdentities(replay.id).map { it.split(':')[1] }.intersect(
+                    channelIdentities(other.id).map { it.split(':')[1] }.toSet()).isEmpty() &&
                 !TwinRules.conflictingOrderKeys(
                     orderIdentities(replay.id).map { it.removePrefix(orderPrefix) }.toSet(),
                     orderIdentities(other.id).map { it.removePrefix(orderPrefix) }.toSet(),
                 )) {
                 // Explicit late evidence can reconcile two captures already committed in either
                 // order. Move every replay alias before removing the redundant ledger row.
-                update(TwinRules.merge(TwinRules.merge(replay, other), tx))
+                update(mergeCapture(mergeCapture(replay, other), tx))
                 moveIdentities(other.id, replay.id)
                 deleteById(other.id)
                 orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
             } else if (owners.all { it.id == replay.id }) {
                 orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
-                if (TwinRules.compatibleEvidence(replay, tx)) update(TwinRules.merge(replay, tx))
+                if (TwinRules.compatibleEvidence(replay, tx)) {
+                    update(mergeCapture(replay, tx))
+                }
             }
+            markChannel(replay.id)
             return -1L
         }
         val matches = orders.mapNotNull { findIdentity(it) }.distinctBy { it.id }
         // Contradictory aliases must not silently select whichever order happened to be first.
         val candidate = matches.singleOrNull()
-        val twin = candidate?.takeIf { TwinRules.compatibleEvidence(it, tx) && !conflictsWith(it) }
+        val strong = candidate?.takeIf {
+            TwinRules.compatibleEvidence(it, tx) && !conflictsWith(it) && canAttach(it) && withinChannelWindow(it)
+        }
+        val fallback = if (matches.isEmpty() && captureChannel != null &&
+            !TwinRules.hasAmbiguousOrders(tx)) {
+            findTwinCandidates(tx.amountCents, tx.occurredAt - CaptureChannel.WINDOW_MS,
+                tx.occurredAt + CaptureChannel.WINDOW_MS, tx.occurredAt).filter { old ->
+                val identities = channelIdentities(old.id)
+                val times = identities.mapNotNull { it.split(':').getOrNull(2)?.toLongOrNull() } + tx.occurredAt
+                old.sourceApp == "支付宝" && old.type == tx.type &&
+                    TwinRules.compatibleMerchants(old, tx) && !conflictsWith(old) &&
+                    identities.isNotEmpty() && identities.none { it.endsWith(":blocked") } &&
+                    // 时间窗只能把「一条通知 + 一个页面」配成一对。已有两路证据的账目不再吸收第三路：
+                    // 几秒内三笔同额付款各走一路时，链式合并会把真实的独立付款吞掉。
+                    identities.mapNotNull { it.split(':').getOrNull(1) }.distinct().size < 2 && canAttach(old) &&
+                    times.maxOrNull()!! - times.minOrNull()!! <= CaptureChannel.WINDOW_MS
+            }
+        } else emptyList()
+        if (fallback.size > 1) insertCaptureDiagnostic(CaptureLog(
+            at = tx.occurredAt, sourceApp = tx.sourceApp, title = "支付宝通道关联",
+            text = "channel=${captureChannel?.name}; candidates=${fallback.map { it.id }}",
+            success = false, reason = "alipay_channel_ambiguous: 保留独立账目，候选不唯一",
+        ))
+        val twin = strong ?: fallback.singleOrNull()
         val id = if (twin != null) {
-            update(TwinRules.merge(twin, tx))
+            update(mergeCapture(twin, tx))
             twin.id
         } else insert(tx)
+        markChannel(id)
         (orders + listOfNotNull(eventKey)).forEach { insertIdentity(CaptureIdentity(it, id)) }
         return if (twin != null) -1L else id
     }

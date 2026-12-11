@@ -37,8 +37,7 @@ object TwinRules {
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     /** Only complete, explicitly labelled identifiers; app-local numbers cannot link different apps. */
-    fun orderKeys(tx: Transaction): Set<String> {
-        val labelled = ORDER.findAll(tx.rawText).mapNotNull { match ->
+    private fun labelledOrders(tx: Transaction): List<Pair<String, String>> = ORDER.findAll(tx.rawText).mapNotNull { match ->
             val label = match.groupValues[1]
             val provider = when (label) {
                 "支付宝交易号" -> "支付宝"
@@ -50,6 +49,12 @@ object TwinRules {
             val namespace = if (provider != null) "provider:$provider" else "app:${tx.sourceApp}:$label"
             namespace to match.groupValues[2]
         }.toList()
+
+    fun hasAmbiguousOrders(tx: Transaction): Boolean = labelledOrders(tx).groupBy { it.first }
+        .values.any { group -> group.map { it.second }.distinct().size > 1 }
+
+    fun orderKeys(tx: Transaction): Set<String> {
+        val labelled = labelledOrders(tx)
         // A list of different orders is not evidence for one payment. Never select the first.
         if (labelled.groupBy { it.first }.values.any { group -> group.map { it.second }.distinct().size > 1 }) return emptySet()
         return labelled.map { (namespace, value) -> namespace + ":" + digest(value) }.toSet()
@@ -107,6 +112,8 @@ object TwinRules {
         val merchant = when {
             cross && isRealMerchant(old.merchant) -> old.merchant
             cross && isRealMerchant(tx.merchant) -> tx.merchant
+            !cross && isRealMerchant(old.merchant) && !isRealMerchant(tx.merchant) -> old.merchant
+            !cross && isRealMerchant(tx.merchant) && !isRealMerchant(old.merchant) -> tx.merchant
             cross -> platform.merchant
             !cross && preferred.merchant.isNotBlank() -> preferred.merchant
             betterMerchant -> tx.merchant
@@ -115,15 +122,16 @@ object TwinRules {
         val category = when {
             cross && isRealMerchant(old.merchant) -> old.category
             cross && isRealMerchant(tx.merchant) -> tx.category
+            !cross && isRealMerchant(old.merchant) && !isRealMerchant(tx.merchant) -> old.category
+            !cross && isRealMerchant(tx.merchant) && !isRealMerchant(old.merchant) -> tx.category
             cross -> platform.category
             !cross && preferred.category.isNotBlank() -> preferred.category
             betterMerchant -> tx.category
             else -> old.category
         }
+        val raw = listOf(old.rawText, tx.rawText).filter { it.isNotBlank() }.distinct().joinToString(System.lineSeparator())
         val note = listOf(old.note, tx.note, channel?.let { "经$it" } ?: "")
             .filter { it.isNotBlank() }.distinct().joinToString(" · ").take(80)
-        val raw = listOf(old.rawText, tx.rawText).filter { it.isNotBlank() }.distinct()
-            .joinToString("\n").take(1000)
         return old.copy(
             merchant = merchant,
             category = category,

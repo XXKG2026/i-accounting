@@ -342,6 +342,15 @@ object TransactionParser {
         // 营销句剥离后的正文：后续所有判定都用它，rawText 仍保留原文
         val body = stripMarketingSentences(refundClause ?: blob)
 
+        // 自动缴费进度通知描述的是付款方扣款：后文「预计到账/机构已到账」是机构处理状态，
+        // 不是本人收入。处理中或仅预计到账的通知没有完成交易，不应先被裸「到账」放行。
+        val autoPay = title == "自动缴费进度通知" || body.contains("自动缴费") || body.contains("自动扣款")
+        val autoPayPending = autoPay &&
+            (body.contains("扣款处理中") || body.contains("扣款失败") ||
+                (body.contains("预计") && !body.contains("扣款成功") && !body.contains("已扣款")))
+        if (autoPayPending) { onFail("自动缴费尚未确认扣款"); return null }
+        val autoPayDebit = autoPay && (body.contains("扣款成功") || body.contains("已扣款"))
+
         // 排除：软排除词遇到成交确认时放行（「支付成功 20 元，获得 1 次抽奖机会」）
         val hitExclude = EXCLUDE_WORDS.firstOrNull { body.contains(it) }
         if (hitExclude != null) {
@@ -447,6 +456,8 @@ object TransactionParser {
             payReceiptNoise || repayNoise -> TxType.EXPENSE
 
             incomeReally -> TxType.INCOME
+
+            autoPayDebit -> TxType.EXPENSE
 
             // 银行退货/冲正：文案常同时含「消费/支付」，必须压过 expense 判定
             bankRefund -> TxType.INCOME

@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.qinkun.accountbook.data.CaptureChannel
 import com.qinkun.accountbook.data.CaptureLog
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.TwinRules
@@ -72,6 +73,12 @@ class NotifyListener : NotificationListenerService() {
 
         var failReason: String? = null
         val parsed = TransactionParser.parse(pkg, title, texts) { failReason = it }
+        val channel = if (pkg == "com.eg.android.AlipayGphone") when (title) {
+            "交易提醒" -> CaptureChannel.ALIPAY_TRADE_NOTIFICATION
+            "自动缴费进度通知" -> if (texts.any { it.contains("扣款成功") })
+                CaptureChannel.ALIPAY_AUTOPAY_SUCCESS_NOTIFICATION else null
+            else -> null
+        } else null
         val at = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis()
 
         // 日志用的原文（脱敏后），失败时也要留下，方便事后排查
@@ -95,7 +102,9 @@ class NotifyListener : NotificationListenerService() {
                 // 先看这个商户以前被教过什么分类，没教过才走规则猜。
                 // 「天外山」这种供应商名字，词库永远猜不对，靠主人改一次记住。
                 // 入库存的是脱敏后的商户名，查「记忆」也必须用脱敏后的，否则永远对不上
-                val maskedMerchant = PiiMasker.mask(parsed.merchant)
+                val maskedMerchant = PiiMasker.mask(
+                    if (channel == CaptureChannel.ALIPAY_AUTOPAY_SUCCESS_NOTIFICATION && parsed.merchant == title)
+                        appName else parsed.merchant)
                 val category = repo.learnedCategory(maskedMerchant, parsed.type)
                     ?: TransactionParser.guessCategory(
                         parsed.sourceApp, parsed.merchant, parsed.rawText, parsed.type
@@ -115,6 +124,7 @@ class NotifyListener : NotificationListenerService() {
                     // Notification slots may be reused. The post time distinguishes a new posting
                     // from another callback for the same posting; direction/source/amount are
                     // additionally scoped by the DAO. No identity is guessed for invalid times.
+                    channel = channel,
                     eventId = if (sbn.postTime > 0) "notification:$pkg:${sbn.key}:${sbn.postTime}" else null,
                     orderKeys = TwinRules.orderKeys(Transaction(
                         amountCents = parsed.amountCents, type = parsed.type,

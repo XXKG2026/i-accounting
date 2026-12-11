@@ -179,6 +179,9 @@ class V46Test {
         override suspend fun moveIdentities(fromId: Long, targetId: Long) {
             identities.entries.filter { it.value == fromId }.forEach { it.setValue(targetId) }
         }
+        override suspend fun insertCaptureDiagnostic(log: com.qinkun.accountbook.data.CaptureLog): Long = 1L
+        override suspend fun channelIdentities(id: Long): List<String> = identities.filter { it.value == id && it.key.startsWith("channel:") }.keys.toList()
+        override suspend fun hasIdentity(identity: String): Boolean = identities.containsKey(identity)
         override suspend fun orderIdentities(id: Long): List<String> = identities.filter { it.value == id && it.key.startsWith("order:") }.keys.toList()
         override suspend fun insertIdentity(identity: CaptureIdentity): Long {
             if (identities.containsKey(identity.identity)) return -1L
