@@ -39,7 +39,7 @@ class CaptureIdentityMigrationTest {
     private fun verifyMigration(version: Int) = runBlocking {
         val file = oldDatabase(version)
         fun open() = Room.databaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java, file.absolutePath)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3).build()
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).build()
         val migrated = open()
         try {
             val db = migrated
@@ -49,7 +49,7 @@ class CaptureIdentityMigrationTest {
             assertEquals("合成原文", old.rawText)
             val sql = db.openHelper.writableDatabase
             sql.query("SELECT COUNT(*) FROM capture_logs").use { it.moveToFirst(); assertEquals(if (version == 2) 1 else 0, it.getInt(0)) }
-            assertEquals(3, sql.version)
+            assertEquals(5, sql.version)
             assertTrue(db.txDao().insertIfNew(old.copy(id = 0), eventId = "migration-event") > 0)
             sql.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
         } finally { migrated.close() }

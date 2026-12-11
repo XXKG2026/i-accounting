@@ -3,6 +3,7 @@ package com.qinkun.accountbook.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.qinkun.accountbook.data.OpEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
@@ -53,28 +54,39 @@ object Backup {
 
     /** 导出全部流水，返回导出条数；失败抛异常由调用方捕获 */
     suspend fun exportCsv(ctx: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
-        val rows = Repo(ctx).allOnce()
-        ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
-            w.write(HEADER.joinToString(","))
-            w.newLine()
-            for (t in rows) {
-                w.write(
-                    listOf(
-                        FMT.format(Date(t.occurredAt)),
-                        String.format(Locale.US, "%.2f", t.amountCents / 100.0),
-                        if (t.type == TxType.EXPENSE) "支出" else "收入",
-                        t.category,
-                        t.merchant,
-                        t.sourceApp,
-                        t.note,
-                        t.rawText,
-                    ).joinToString(",") { CsvCodec.escape(it) }
-                )
+        val repo = Repo(ctx)
+        repo.opLog.record(OperationLevel.INFO, OperationModule.BACKUP, OpEvent.EXPORT_STARTED,
+            OperationResult.SUCCESS, detail = mapOf("format" to "csv"))
+        try {
+            val rows = repo.allOnce()
+            ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w ->
+                w.write(HEADER.joinToString(","))
                 w.newLine()
-            }
-        } ?: error("无法写入文件")
-        Log.i(TAG, "导出 ${rows.size} 条")
-        rows.size
+                for (t in rows) {
+                    w.write(
+                        listOf(
+                            FMT.format(Date(t.occurredAt)),
+                            String.format(Locale.US, "%.2f", t.amountCents / 100.0),
+                            if (t.type == TxType.EXPENSE) "支出" else "收入",
+                            t.category,
+                            t.merchant,
+                            t.sourceApp,
+                            t.note,
+                            t.rawText,
+                        ).joinToString(",") { CsvCodec.escape(it) }
+                    )
+                    w.newLine()
+                }
+            } ?: error("无法写入文件")
+            Log.i(TAG, "导出 ${rows.size} 条")
+            repo.opLog.record(OperationLevel.INFO, OperationModule.BACKUP, OpEvent.EXPORT_FINISHED,
+                OperationResult.SUCCESS, detail = mapOf("count" to rows.size, "format" to "csv"))
+            rows.size
+        } catch (e: Exception) {
+            repo.opLog.record(OperationLevel.ERROR, OperationModule.BACKUP, OpEvent.EXPORT_FAILED,
+                OperationResult.FAILED, error = e, detail = mapOf("format" to "csv"))
+            throw e
+        }
     }
 
     /**
@@ -93,7 +105,13 @@ object Backup {
         val lines = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readLines() }
             ?: return@withContext ImportResult(message = "打不开文件")
 
-        if (lines.isEmpty()) return@withContext ImportResult(message = "文件是空的")
+        repo.opLog.record(OperationLevel.INFO, OperationModule.BACKUP, OpEvent.IMPORT_STARTED,
+            OperationResult.SUCCESS, detail = mapOf("format" to "csv", "lines" to lines.size))
+        if (lines.isEmpty()) {
+            repo.opLog.record(OperationLevel.WARN, OperationModule.BACKUP, OpEvent.IMPORT_FAILED,
+                OperationResult.REJECTED, detail = mapOf("reason" to "empty"))
+            return@withContext ImportResult(message = "文件是空的")
+        }
 
         // 第一行若是表头就跳过
         val start = if (lines.first().contains("金额") || lines.first().contains("时间")) 1 else 0
@@ -137,6 +155,13 @@ object Backup {
             }.onFailure { failed++ }
         }
 
+        repo.opLog.record(
+            if (failed > 0) OperationLevel.WARN else OperationLevel.INFO,
+            OperationModule.BACKUP, OpEvent.IMPORT_FINISHED,
+            if (failed > 0) OperationResult.REJECTED else OperationResult.SUCCESS,
+            detail = mapOf("format" to "csv", "added" to added, "skipped" to skipped,
+                "failed" to failed, "nonAccounting" to nonAccounting),
+        )
         ImportResult(
             added = added, skipped = skipped, failed = failed,
             message = "新增 $added 条，跳过重复 ${skipped - nonAccounting} 条，不计收支 $nonAccounting 条" +
@@ -272,6 +297,9 @@ object Backup {
      * 去重键和 CSV 导入一致：秒级时间 + 金额 + 方向 + 商户。
      */
     suspend fun importXlsx(ctx: Context, uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+        val repo = Repo(ctx)
+        repo.opLog.record(OperationLevel.INFO, OperationModule.BACKUP, OpEvent.IMPORT_STARTED,
+            OperationResult.SUCCESS, detail = mapOf("format" to "xlsx"))
         // 先落到缓存目录再解析：ZipInputStream 读不了用 data descriptor 写的文件
         // （真机上直接报 invalid entry size），ZipFile 得能 seek 才行。
         val tmp = java.io.File.createTempFile("import_", ".xlsx", ctx.cacheDir)
@@ -282,6 +310,8 @@ object Backup {
             XlsxReader.readRows(tmp)
         } catch (e: Exception) {
             Log.e(TAG, "解析 xlsx 失败", e)
+            repo.opLog.record(OperationLevel.ERROR, OperationModule.BACKUP, OpEvent.IMPORT_FAILED,
+                OperationResult.FAILED, error = e, detail = mapOf("format" to "xlsx"))
             return@withContext ImportResult(message = "这个 Excel 读不了：" + (e.localizedMessage ?: e.javaClass.simpleName))
         } finally {
             tmp.delete()
@@ -306,7 +336,6 @@ object Backup {
             return@withContext ImportResult(message = "表头里没找到「日期」或「金额」列")
         }
 
-        val repo = Repo(ctx)
         val existing = repo.allOnce()
             .map { ImportKey(it.occurredAt / 1000, it.amountCents, it.type, it.merchant) }
             .toHashSet()

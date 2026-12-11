@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import com.qinkun.accountbook.AppContextHolder
 import com.qinkun.accountbook.data.Backup
 import com.qinkun.accountbook.data.CaptureLog
+import com.qinkun.accountbook.data.DiagnosticExport
 import com.qinkun.accountbook.data.Repo
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -61,6 +62,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         scanA11y = PaymentAccessibilityService.isEnabled(ctx)
     }
     var showLogs by remember { mutableStateOf(false) }
+    var showReview by remember { mutableStateOf(false) }
+    var showOpLogs by remember { mutableStateOf(false) }
+    var diagTip by remember { mutableStateOf<String?>(null) }
     var logs by remember { mutableStateOf<List<CaptureLog>>(emptyList()) }
     var logsLoading by remember { mutableStateOf(false) }
     var logsReadError by remember { mutableStateOf(false) }
@@ -85,8 +89,27 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+    // 诊断包：固定四个文件，不包含账本流水
+    val diagLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            ioScope.launch {
+                diagTip = "正在导出…"
+                diagTip = runCatching {
+                    val r = Repo(ctx)
+                    DiagnosticExport.export(
+                        ctx, uri,
+                        logs = r.operationLogsOnce(2000),
+                        captureLogs = r.captureLogs(1000).first(),
+                        health = r.captureHealth(),
+                    ).getOrThrow()
+                }.fold({ "已导出诊断记录（日志 $it 条），不含账本流水" }, { "导出失败：${it.message}" })
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(        ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             ioScope.launch {
@@ -121,6 +144,12 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         Text("设置", Modifier.padding(horizontal = UiSpace.s16, vertical = UiSpace.s12), fontSize = UiType.heading, fontWeight = FontWeight.Bold, color = AppColor.ink)
 
         SettingsSectionTitle("权限与自动记录")
+
+        CaptureHealthCard(
+            listener = granted, accessibility = scanA11y, keepAlive = keepAlive,
+            onOpenReview = { showReview = true },
+        )
+        Spacer(Modifier.height(UiSpace.s16))
 
         // ---- 权限卡片 ----
         Card(
@@ -378,6 +407,48 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(UiSpace.s16))
 
+        // ---- v4.7：操作日志 + 诊断导出 ----
+        Card(
+            Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
+            shape = RoundedCornerShape(UiRadius.card),
+            colors = CardDefaults.cardColors(containerColor = AppColor.surface),
+            border = BorderStroke(UiSize.cardOutline, AppColor.line.copy(alpha = 0.78f))
+        ) {
+            Column(Modifier.padding(UiSpace.s16)) {
+                Text("操作日志", fontSize = UiType.body, fontWeight = FontWeight.Medium, color = AppColor.ink)
+                Spacer(Modifier.height(UiSpace.s4))
+                Text(
+                    "记录通知和页面的采集、识别、去重决策，以及你手动改删账目。保留 7 天，" +
+                        "已脱敏，不含完整原文。漏记或记错时先看这里。",
+                    fontSize = UiType.supporting, color = AppColor.inkSoft
+                )
+                Spacer(Modifier.height(UiSpace.s12))
+                Row(horizontalArrangement = Arrangement.spacedBy(UiSpace.s12)) {
+                    Button(
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                        onClick = { showOpLogs = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColor.accentDeep)
+                    ) { Text("查看日志", fontSize = UiType.supporting) }
+                    OutlinedButton(
+                        modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                        onClick = {
+                            diagLauncher.launch(
+                                "i记账-诊断-" +
+                                    SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date()) + ".zip"
+                            )
+                        }
+                    ) { Text("导出诊断记录", fontSize = UiType.supporting) }
+                }
+                diagTip?.let {
+                    Spacer(Modifier.height(UiSpace.s8))
+                    Text(it, fontSize = UiType.supporting,
+                        color = if (it.startsWith("导出失败")) AppColor.expense else AppColor.inkSoft)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(UiSpace.s16))
+
         // ---- 数据管理（导入导出）----
         Card(
             Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16),
@@ -567,6 +638,14 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             },
             onDismiss = { showLogs = false },
         )
+    }
+
+    if (showOpLogs) {
+        OperationLogDialog(repo = remember { Repo(ctx) }, onDismiss = { showOpLogs = false })
+    }
+
+    if (showReview) {
+        ReviewCenterDialog(repo = remember { Repo(ctx) }, onDismiss = { showReview = false })
     }
 
     if (confirmClearLogs) {

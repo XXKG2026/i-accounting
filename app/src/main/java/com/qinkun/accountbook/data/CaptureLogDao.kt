@@ -21,6 +21,34 @@ interface CaptureLogDao {
     @Query("DELETE FROM capture_logs")
     suspend fun clear()
 
+    // ---- v4.6：采集健康检查 ----
+
+    /** 最近一次收到支持 App 的通知（不论认没认出） */
+    @Query(
+        """SELECT MAX(at) FROM capture_logs
+           WHERE sourceApp != '手动操作' AND title != '付款页（无障碍）' AND title != '支付宝通道关联'"""
+    )
+    suspend fun lastNotificationAt(): Long?
+
+    /** 最近一次无障碍读到像付款页的页面 */
+    @Query("SELECT MAX(at) FROM capture_logs WHERE title = '付款页（无障碍）'")
+    suspend fun lastPageAt(): Long?
+
+    /** 最近一次自动记上账 */
+    @Query("SELECT MAX(at) FROM capture_logs WHERE success = 1 AND sourceApp != '手动操作'")
+    suspend fun lastRecordedAt(): Long?
+
+    @Query("SELECT COUNT(*) FROM capture_logs WHERE at >= :since AND success = 1 AND sourceApp != '手动操作'")
+    suspend fun countRecordedSince(since: Long): Int
+
+    /** 收到了但没记账的（不含「重复已处理」和合并诊断） */
+    @Query(
+        """SELECT COUNT(*) FROM capture_logs
+           WHERE at >= :since AND success = 0 AND sourceApp != '手动操作'
+             AND title != '支付宝通道关联' AND reason NOT LIKE '同一采集事件%'"""
+    )
+    suspend fun countSkippedSince(since: Long): Int
+
     @Query("SELECT COUNT(*) FROM capture_logs WHERE at >= :since AND success = 1")
     suspend fun countSuccessSince(since: Long): Int
 

@@ -323,7 +323,20 @@ fun TxDetailDialog(
     onDismiss: () -> Unit,
     onSave: (Transaction) -> Unit,
     onDelete: () -> Unit,
+    /** v4.6：这笔账的采集证据和未处理的自动合并；手动记账为空 */
+    loadEvidence: (suspend (Long) -> Pair<List<com.qinkun.accountbook.data.CaptureEvidence>, List<com.qinkun.accountbook.data.ReviewItem>>)? = null,
+    onSplit: (Long) -> Unit = {},
 ) {
+    var evidence by remember(tx.id) { mutableStateOf(emptyList<com.qinkun.accountbook.data.CaptureEvidence>()) }
+    var mergeReviews by remember(tx.id) { mutableStateOf(emptyList<com.qinkun.accountbook.data.ReviewItem>()) }
+    LaunchedEffect(tx.id) {
+        loadEvidence?.let { load ->
+            runCatching { load(tx.id) }.onSuccess { (ev, rv) ->
+                evidence = ev
+                mergeReviews = rv.filter { it.kind == com.qinkun.accountbook.data.ReviewItem.AUTO_MERGED }
+            }
+        }
+    }
     var amount by remember(tx.id) { mutableStateOf(tx.yuanText) }
     var isExpense by remember(tx.id) { mutableStateOf(tx.type == TxType.EXPENSE) }
     var category by remember(tx.id) { mutableStateOf(tx.category) }
@@ -352,8 +365,13 @@ fun TxDetailDialog(
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                // 原始通知（核对用）
-                if (tx.rawText.isNotBlank()) {
+                // v4.6：有采集证据时逐条显示（来源、处理原因、原文），可拆开误合并
+                if (evidence.isNotEmpty()) {
+                    EvidenceSection(evidence, mergeReviews) { reviewId -> onSplit(reviewId); onDismiss() }
+                    Spacer(Modifier.height(UiSpace.s12))
+                }
+                // 原始通知（核对用；v4.6 之前的老账目没有证据，靠它）
+                if (evidence.isEmpty() && tx.rawText.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(UiRadius.tight),
                         color = AppColor.paper,

@@ -4,6 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qinkun.accountbook.data.CategorySum
+import com.qinkun.accountbook.data.OpEvent
+import com.qinkun.accountbook.data.OperationLevel
+import com.qinkun.accountbook.data.OperationModule
+import com.qinkun.accountbook.data.OperationResult
 import com.qinkun.accountbook.data.Period
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.Transaction
@@ -202,23 +206,67 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         val id = repo.add(tx)
         repo.auditManual("补录", null, tx.copy(id = id))
+        repo.opLog.record(OperationLevel.INFO, OperationModule.UI, OpEvent.MANUAL_ADD,
+            OperationResult.SUCCESS, transactionId = id,
+            detail = mapOf("amountCents" to amountCents, "type" to type.name, "category" to category))
         Result.success(Unit)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
+        repo.opLog.record(OperationLevel.ERROR, OperationModule.UI, OpEvent.MANUAL_ADD,
+            OperationResult.FAILED, error = error,
+            detail = mapOf("amountCents" to amountCents, "type" to type.name))
         Result.failure(error)
     }
 
     /** 改账：先取旧值留档，再写库 —— 改前/改后都进审计日志 */
     fun updateTx(tx: Transaction) = viewModelScope.launch {
-        val before = repo.byId(tx.id)
-        repo.update(tx)
-        repo.auditManual("修改", before, tx)
+        try {
+            val before = repo.byId(tx.id)
+            repo.update(tx)
+            repo.auditManual("修改", before, tx)
+            repo.opLog.record(OperationLevel.INFO, OperationModule.UI, OpEvent.MANUAL_UPDATE,
+                OperationResult.SUCCESS, transactionId = tx.id,
+                detail = mapOf(
+                    "beforeAmount" to (before?.amountCents ?: -1), "afterAmount" to tx.amountCents,
+                    "beforeType" to (before?.type?.name ?: "?"), "afterType" to tx.type.name))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            repo.opLog.record(OperationLevel.ERROR, OperationModule.UI, OpEvent.MANUAL_UPDATE,
+                OperationResult.FAILED, transactionId = tx.id, error = e)
+        }
     }
 
     fun delete(tx: Transaction) = viewModelScope.launch {
-        repo.remove(tx)
-        repo.auditManual("删除", tx, null)
+        try {
+            repo.remove(tx)
+            repo.auditManual("删除", tx, null)
+            repo.opLog.record(OperationLevel.INFO, OperationModule.UI, OpEvent.MANUAL_DELETE,
+                OperationResult.SUCCESS, transactionId = tx.id,
+                detail = mapOf("amountCents" to tx.amountCents, "type" to tx.type.name))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            repo.opLog.record(OperationLevel.ERROR, OperationModule.UI, OpEvent.MANUAL_DELETE,
+                OperationResult.FAILED, transactionId = tx.id, error = e)
+        }
+    }
+
+    // ---- v4.6：待确认 / 采集证据 ----
+
+    /** 首页横幅用：还没处理的疑似重复有几笔 */
+    val openSuspects: StateFlow<Int> = repo.openSuspectCount()
+        .catch { emit(0) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val repository: Repo get() = repo
+
+    suspend fun evidenceAndReviews(txId: Long) = repo.evidenceFor(txId) to repo.openReviewsFor(txId)
+
+    fun splitAutoMerge(reviewId: Long) = viewModelScope.launch {
+        // 日志在 Repo 里统一记，这里不再重复
+        runCatching { repo.splitAutoMerge(reviewId) }
     }
 
     private companion object {

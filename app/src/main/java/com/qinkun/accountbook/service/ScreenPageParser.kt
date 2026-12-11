@@ -223,19 +223,39 @@ object ScreenPageParser {
             return !NOT_PAID.containsMatchIn(ns[i]) && !NOT_PAID.containsMatchIn(prev)
         }
 
+        /** 紧跟这个金额节点的下一行是立减/优惠时，当前节点是「立减前原价」，不是实付 */
+        val DEDUCTION_NEXT = Regex("""立减|随机减|优惠|抵扣|已省|节省|红包抵扣|券""")
+
+        /**
+         * 立减对：当前金额后面紧跟「立减说明」，再后面是一条负数金额。
+         * 线上现场：￥200.00 / 支付宝随机抽立减 / -￥0.01 → 200.00 是原价。
+         * 只有广告（￥28.00 / 领取优惠券 / 完成）不算，不能把真金额一起否掉。
+         */
+        fun deductionPair(i: Int): Boolean {
+            val next = ns.getOrNull(i + 1).orEmpty()
+            if (!DEDUCTION_NEXT.containsMatchIn(next)) return false
+            val after = ns.getOrNull(i + 2).orEmpty().trimStart()
+            return after.startsWith("-") || after.startsWith("−")
+        }
+
         /** 推荐卡/配送状态行附近的数字一律不算实付金额 */
         fun promoish(i: Int): Boolean {
             val n = ns[i]
             val prev = ns.getOrNull(i - 1).orEmpty()
-            // 只看「自己」和「前一个节点」：金额节点后面常紧跟广告条（领取优惠券），不能因此否掉真金额
+            // 只看「自己」和「前一个节点」：金额节点后面常紧跟广告条（领取优惠券），不能因此否掉真金额。
+            // 例外：下一行是立减说明、再下一行是负数时，当前金额是原价。
             return PROMO_CARD.containsMatchIn(n) || DELIVERY_STATE.containsMatchIn(n) ||
-                PROMO_CARD.containsMatchIn(prev) || DELIVERY_STATE.containsMatchIn(prev)
+                PROMO_CARD.containsMatchIn(prev) || DELIVERY_STATE.containsMatchIn(prev) ||
+                deductionPair(i)
         }
 
         // 2. 支付方式紧邻的金额（结果页固定结构：¥26.90 / 支付方式 / 招商银行信用卡）
         for (i in ns.indices) {
             val next = ns.getOrNull(i + 1) ?: continue
             if (!PAY_METHOD_LABEL.containsMatchIn(next)) continue
+            // 线上事故（2026-12-11 14:49）：付款页「￥199.99 … ￥200.00 / 支付宝随机抽立减 / -￥0.01 /
+            // 付款方式 / 账户余额」，立减的 0.01 紧挨「付款方式」，被当成了实付。这里必须同样过 ok()。
+            if (!ok(i)) continue
             if (!EXPLICIT_AMOUNT_NODE.matches(ns[i].trim()) || promoish(i)) continue
             explicitAmount(ns[i].trim())?.let { return it }
         }
@@ -268,8 +288,11 @@ object ScreenPageParser {
     }
 
     private fun explicitAmount(text: String): Long? {
-        if (!EXPLICIT_AMOUNT_NODE.matches(text)) return null
-        val match = AMOUNT_NODE.matchEntire(text.trim()) ?: return null
+        // 带负号的不是「实付」，是立减、退差这类扣减项
+        val t = text.trim()
+        if (t.startsWith("-") || t.startsWith("−")) return null
+        if (!EXPLICIT_AMOUNT_NODE.matches(t)) return null
+        val match = AMOUNT_NODE.matchEntire(t) ?: return null
         return toCents(match.groupValues[1])
     }
 

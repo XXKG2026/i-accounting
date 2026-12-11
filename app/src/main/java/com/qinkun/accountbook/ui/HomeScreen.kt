@@ -53,6 +53,8 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
     val pendingPay by PaymentWatcher.pending.collectAsState()
+    val openSuspects by vm.openSuspects.collectAsState()
+    var showReview by remember { mutableStateOf(false) }
     val grouped = remember(tx) { groupTransactionDays(tx) }
 
     // 从「付款提醒」通知点进来时，自动弹出记一笔
@@ -110,6 +112,31 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
                                     )
                                 }
                             }) { Text("去修复", fontSize = UiType.supporting, color = AppColor.expense) }
+                        }
+                    }
+                }
+            }
+            item(key = "review_banner") {
+                if (openSuspects > 0) {
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = UiSpace.s16, vertical = UiSpace.s8),
+                        shape = RoundedCornerShape(UiRadius.row),
+                        color = AppColor.expense.copy(alpha = 0.08f)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(UiSpace.s12),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("$openSuspects 笔疑似重复待确认", fontSize = UiType.supporting,
+                                    fontWeight = FontWeight.SemiBold, color = AppColor.ink)
+                                Text("金额和时间很接近，但证据不够，没有替你合并", fontSize = UiType.supporting,
+                                    color = AppColor.inkSoft)
+                            }
+                            TextButton(
+                                modifier = Modifier.heightIn(min = UiSize.touchTarget),
+                                onClick = { showReview = true },
+                            ) { Text("去确认", fontSize = UiType.supporting, color = AppColor.accentDeep) }
                         }
                     }
                 }
@@ -245,7 +272,13 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
             onDismiss = { selectedTx = null },
             onSave = { vm.updateTx(it) },
             onDelete = { vm.delete(t) },
+            loadEvidence = vm::evidenceAndReviews,
+            onSplit = { vm.splitAutoMerge(it) },
         )
+    }
+
+    if (showReview) {
+        ReviewCenterDialog(repo = vm.repository, onDismiss = { showReview = false })
     }
 
     if (showAdd) {

@@ -14,6 +14,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.qinkun.accountbook.data.CaptureChannel
 import com.qinkun.accountbook.data.CaptureLog
+import com.qinkun.accountbook.data.OpEvent
+import com.qinkun.accountbook.data.OperationLevel
+import com.qinkun.accountbook.data.OperationModule
+import com.qinkun.accountbook.data.OperationResult
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.TwinRules
 import com.qinkun.accountbook.data.Transaction
@@ -76,6 +80,9 @@ class PaymentAccessibilityService : AccessibilityService() {
             }
         }
         Log.i(TAG, "无障碍已连接")
+        repo.opLog.recordAsync(scope, OperationLevel.INFO, OperationModule.ACCESSIBILITY,
+            OpEvent.SERVICE_CONNECTED, OperationResult.SUCCESS,
+            detail = mapOf("apps" to SCREEN_APP_COUNT))
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -201,6 +208,9 @@ class PaymentAccessibilityService : AccessibilityService() {
             }
         }
         Log.d(TAG, "付款页未记账（${r.reason}）")
+        repo.opLog.recordAsync(scope, OperationLevel.INFO, OperationModule.ACCESSIBILITY,
+            OpEvent.PAGE_REJECTED, OperationResult.REJECTED,
+            detail = mapOf("app" to app, "reason" to r.reason))
     }
 
     private fun save(pkg: String, parsed: TransactionParser.Parsed) {
@@ -217,10 +227,16 @@ class PaymentAccessibilityService : AccessibilityService() {
                     ?: TransactionParser.guessCategory(
                         parsed.sourceApp, parsed.merchant, parsed.rawText, parsed.type
                     )
+                repo.opLog.record(OperationLevel.INFO, OperationModule.ACCESSIBILITY,
+                    OpEvent.PAGE_CAPTURED, OperationResult.SUCCESS,
+                    detail = mapOf("amountCents" to parsed.amountCents, "type" to parsed.type.name,
+                        "merchant" to maskedMerchant, "category" to category,
+                        "orderEvidence" to orders.isNotEmpty()))
                 var isDup = true
+                var outcome: com.qinkun.accountbook.data.CaptureOutcome? = null
                 do {
                     val ordersToSave = sessions.ordersToSave(ticket)
-                    val id = repo.addIfNew(
+                    outcome = repo.addIfNewOutcome(
                         Transaction(
                             amountCents = parsed.amountCents,
                             type = parsed.type,
@@ -232,14 +248,25 @@ class PaymentAccessibilityService : AccessibilityService() {
                             rawText = PiiMasker.mask(parsed.rawText),
                         ),
                         channel = if (pkg == "com.eg.android.AlipayGphone") CaptureChannel.ALIPAY_RESULT_PAGE else null,
+                        sourceKind = CaptureChannel.GENERIC_PAGE,
                         eventId = ticket.eventId,
                         orderKeys = ordersToSave,
                     )
-                    if (id >= 0) isDup = false
+                    if (outcome.inserted) isDup = false
                     // Commit the page only after the ledger/identity transaction returns. Drain
                     // evidence arriving during that write through the same persisted event ID.
                 } while (sessions.finish(ticket, committed = true, savedOrders = ordersToSave))
                 val yuan = String.format("%.2f", parsed.amountCents / 100.0)
+                outcome?.let { o ->
+                    repo.opLog.record(OperationLevel.INFO, OperationModule.DATABASE,
+                        if (isDup) OpEvent.PAGE_WRITE_DUPLICATE else OpEvent.PAGE_WRITE_SUCCESS,
+                        if (isDup) OperationResult.REJECTED else OperationResult.SUCCESS,
+                        transactionId = o.targetId ?: o.id.takeIf { it > 0 },
+                        eventDigest = TwinRules.digest(ticket.eventId),
+                        detail = mapOf("decision" to o.kind, "reason" to o.reason,
+                            "amountCents" to parsed.amountCents, "type" to parsed.type.name,
+                            "suspects" to o.suspectCount))
+                }
 
                 repo.addCaptureLog(
                     CaptureLog(
@@ -261,6 +288,9 @@ class PaymentAccessibilityService : AccessibilityService() {
             }.onFailure {
                 sessions.fail(ticket)
                 Log.e(TAG, "无障碍入库失败", it)
+                repo.opLog.record(OperationLevel.ERROR, OperationModule.DATABASE,
+                    OpEvent.TX_TRANSACTION_FAILED, OperationResult.FAILED, error = it,
+                    detail = mapOf("from" to "PAGE"))
             }
         }
     }
@@ -279,6 +309,8 @@ class PaymentAccessibilityService : AccessibilityService() {
         private const val MAX_WAIT_MS = 1_200L
         private const val MAX_DEPTH = 40
         private const val MAX_NODES = 160
+        /** 只用于日志：受支持的 App 数量，避免把包名清单写进日志 */
+        private val SCREEN_APP_COUNT = ScreenPageParser.SCREEN_APPS.size
 
         private fun hasSuccessAnchor(nodes: List<String>): Boolean = nodes.any { text ->
             listOf("支付成功", "付款成功", "交易成功", "下单成功", "已支付", "已付款").any(text::contains)

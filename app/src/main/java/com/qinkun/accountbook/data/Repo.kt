@@ -1,7 +1,11 @@
 package com.qinkun.accountbook.data
 
 import android.content.Context
+import com.qinkun.accountbook.service.OperationLogger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import java.util.Calendar
 
 enum class Period(val label: String) {
@@ -12,6 +16,10 @@ class Repo(context: Context) {
     private val db = AppDatabase.get(context)
     private val dao = db.txDao()
     private val logDao = db.logDao()
+    private val opLogDao = db.opLogDao()
+
+    /** 统一的 APP 操作日志入口；失败只进 logcat，不影响业务 */
+    val opLog = OperationLogger(opLogDao)
 
     fun all(): Flow<List<Transaction>> = dao.all()
     fun between(from: Long, to: Long): Flow<List<Transaction>> = dao.between(from, to)
@@ -22,8 +30,18 @@ class Repo(context: Context) {
     suspend fun add(tx: Transaction) = dao.insert(tx)
     suspend fun addAll(list: List<Transaction>) = dao.insertAll(list)
     suspend fun allOnce(): List<Transaction> = dao.allOnce()
-    suspend fun addIfNew(tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx), channel: CaptureChannel? = null): Long =
-        dao.insertIfNew(tx, eventId = eventId, orderKeys = orderKeys, channel = channel)
+    suspend fun addIfNew(
+        tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx),
+        channel: CaptureChannel? = null, sourceKind: String? = null,
+    ): Long = dao.insertIfNew(tx, eventId = eventId, orderKeys = orderKeys, channel = channel, sourceKind = sourceKind)
+
+    /** 需要知道「新增 / 重放 / 订单号合并 / 自动合并」时用这个 */
+    suspend fun addIfNewOutcome(
+        tx: Transaction, eventId: String? = null, orderKeys: Set<String> = TwinRules.orderKeys(tx),
+        channel: CaptureChannel? = null, sourceKind: String? = null,
+    ): CaptureOutcome = dao.insertIfNewOutcome(
+        tx, eventId = eventId, orderKeys = orderKeys, channel = channel, sourceKind = sourceKind
+    )
     suspend fun remove(tx: Transaction) = dao.delete(tx)
     suspend fun update(tx: Transaction) = dao.update(tx)
     suspend fun byId(id: Long): Transaction? = dao.byId(id)
@@ -74,43 +92,100 @@ class Repo(context: Context) {
      * text 存人话摘要（App 里能读），reason 存结构化 JSON（供脚本分析）。
      */
     suspend fun auditManual(action: String, before: Transaction?, after: Transaction?) {
-        val ref = after ?: before ?: return
-        val human = buildString {
-            append(action)
-            before?.let { append(" 原：").append(describeTx(it)) }
-            after?.let { append(" 新：").append(describeTx(it)) }
-        }
-        val json = """{"action":"$action","before":${txJson(before)},"after":${txJson(after)}}"""
-        runCatching {
-            logDao.insert(
-                CaptureLog(
-                    at = System.currentTimeMillis(),
-                    sourceApp = "手动操作",
-                    title = "手动$action ${ref.sourceApp}",
-                    text = human.take(800),
-                    success = true,
-                    reason = json.take(900),
-                    amountCents = ref.amountCents,
-                )
+        if (after == null && before == null) return
+        runCatching { logDao.insert(ManualAudit.log(action, before, after, System.currentTimeMillis())) }
+    }
+
+    // ---- v4.6：待确认 / 证据 / 健康检查 ----
+
+    /** 一条待确认事项连同它涉及的账目、证据，给界面直接用 */
+    data class ReviewEntry(
+        val item: ReviewItem,
+        val primary: Transaction?,
+        val other: Transaction?,
+        val primaryEvidence: List<CaptureEvidence>,
+        val otherEvidence: List<CaptureEvidence>,
+        val mergedEvidence: CaptureEvidence?,
+    )
+
+    fun openReviewEntries(): Flow<List<ReviewEntry>> =
+        // 同时订阅账目表：账目被改、被后台采集更新时，待确认卡片要跟着刷新
+        dao.openReviews().combine(dao.all()) { items, _ -> items }.map { items ->
+        items.mapNotNull { item ->
+            val primary = dao.byId(item.primaryTxId) ?: return@mapNotNull null
+            val other = item.otherTxId?.let { dao.byId(it) }
+            ReviewEntry(
+                item = item, primary = primary, other = other,
+                primaryEvidence = dao.evidenceFor(primary.id),
+                otherEvidence = other?.let { dao.evidenceFor(it.id) }.orEmpty(),
+                mergedEvidence = item.evidenceId?.let { dao.evidenceById(it) },
             )
         }
     }
 
-    private fun describeTx(tx: Transaction): String = buildString {
-        append(String.format("%.2f", tx.amountCents / 100.0))
-        append(' ').append(tx.type).append('/').append(tx.category)
-        if (tx.merchant.isNotBlank()) append(' ').append(tx.merchant)
-        if (tx.note.isNotBlank()) append(" · ").append(tx.note)
-        append(" #").append(tx.id)
+    fun openSuspectCount(): Flow<Int> = dao.openSuspectCount()
+    suspend fun evidenceFor(txId: Long): List<CaptureEvidence> = dao.evidenceFor(txId)
+    suspend fun openReviewsFor(txId: Long): List<ReviewItem> = dao.openReviewsFor(txId)
+    suspend fun splitAutoMerge(reviewId: Long): Long? {
+        val newId = runCatching { dao.splitAutoMerge(reviewId) }.getOrNull()
+        opLog.record(if (newId != null) OperationLevel.INFO else OperationLevel.WARN,
+            OperationModule.DATABASE, OpEvent.TX_AUTO_MERGE_SPLIT,
+            if (newId != null) OperationResult.SUCCESS else OperationResult.REJECTED,
+            transactionId = newId, detail = mapOf("reviewId" to reviewId))
+        return newId
     }
 
-    private fun txJson(tx: Transaction?): String {
-        if (tx == null) return "null"
-        fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "'").replace('\n', ' ')
-        return """{"id":${tx.id},"amountCents":${tx.amountCents},"type":"${tx.type}",""" +
-            """"category":"${esc(tx.category)}","merchant":"${esc(tx.merchant)}",""" +
-            """"sourceApp":"${esc(tx.sourceApp)}","note":"${esc(tx.note)}","occurredAt":${tx.occurredAt}}"""
+    suspend fun mergeSuspect(reviewId: Long): Long? {
+        val kept = runCatching { dao.mergeSuspect(reviewId) }.getOrNull()
+        opLog.record(if (kept != null) OperationLevel.INFO else OperationLevel.WARN,
+            OperationModule.DATABASE, OpEvent.TX_REVIEW_MERGED,
+            if (kept != null) OperationResult.SUCCESS else OperationResult.REJECTED,
+            transactionId = kept, detail = mapOf("reviewId" to reviewId))
+        return kept
     }
+
+    suspend fun keepBoth(reviewId: Long): Boolean =
+        resolveReview(reviewId, ReviewItem.KEPT_BOTH, OpEvent.TX_REVIEW_KEPT_BOTH)
+
+    suspend fun ackAutoMerge(reviewId: Long): Boolean =
+        resolveReview(reviewId, ReviewItem.ACKED, OpEvent.TX_REVIEW_ACKED)
+
+    private suspend fun resolveReview(reviewId: Long, status: String, event: String): Boolean {
+        val ok = runCatching { dao.resolveReview(reviewId, status) }.getOrDefault(false)
+        opLog.record(if (ok) OperationLevel.INFO else OperationLevel.WARN, OperationModule.DATABASE,
+            event, if (ok) OperationResult.SUCCESS else OperationResult.REJECTED,
+            detail = mapOf("reviewId" to reviewId, "status" to status))
+        return ok
+    }
+
+    data class CaptureHealth(
+        val lastNotificationAt: Long?,
+        val lastPageAt: Long?,
+        val lastRecordedAt: Long?,
+        val recorded7d: Int,
+        val skipped7d: Int,
+        val openSuspects: Int,
+    )
+
+    suspend fun captureHealth(now: Long = System.currentTimeMillis()): CaptureHealth {
+        val since = now - 7L * 24 * 60 * 60 * 1000
+        return CaptureHealth(
+            lastNotificationAt = logDao.lastNotificationAt(),
+            lastPageAt = logDao.lastPageAt(),
+            lastRecordedAt = logDao.lastRecordedAt(),
+            recorded7d = logDao.countRecordedSince(since),
+            skipped7d = logDao.countSkippedSince(since),
+            openSuspects = dao.openSuspectCount().first(),
+        )
+    }
+
+    // ---- v4.7：APP 操作日志 ----
+
+    fun operationLogs(limit: Int = 200): Flow<List<AppOperationLog>> = opLogDao.recent(limit)
+    suspend fun operationLogsOnce(limit: Int = 500): List<AppOperationLog> = opLogDao.recentOnce(limit)
+    suspend fun operationLogCount(): Int = runCatching { opLogDao.count() }.getOrDefault(0)
+    suspend fun pruneOperationLogs(keepDays: Int = 7): Int = opLog.prune(keepDays)
+    suspend fun clearOperationLogs(): Int = runCatching { opLogDao.clear() }.getOrDefault(0)
 
     /** 某 App 在 since 之后有没有「不像聊天」的通知（付款提醒的闸门） */
     suspend fun hasPaymentSignal(app: String, since: Long): Boolean =

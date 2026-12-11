@@ -184,6 +184,8 @@ fun DetailScreen(
             onDismiss = { selectedTx = null },
             onSave = { vm.updateTx(it) },
             onDelete = { vm.delete(t) },
+            loadEvidence = vm::evidenceAndReviews,
+            onSplit = { vm.splitAutoMerge(it) },
         )
     }
 }

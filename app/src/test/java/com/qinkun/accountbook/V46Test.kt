@@ -182,6 +182,48 @@ class V46Test {
         override suspend fun insertCaptureDiagnostic(log: com.qinkun.accountbook.data.CaptureLog): Long = 1L
         override suspend fun channelIdentities(id: Long): List<String> = identities.filter { it.value == id && it.key.startsWith("channel:") }.keys.toList()
         override suspend fun hasIdentity(identity: String): Boolean = identities.containsKey(identity)
+
+        // v4.6 证据 / 待确认：这组测试只看账目行数，证据和事项落进内存列表即可
+        val evidence = mutableListOf<com.qinkun.accountbook.data.CaptureEvidence>()
+        val reviews = mutableListOf<com.qinkun.accountbook.data.ReviewItem>()
+        override suspend fun insertEvidence(evidence: com.qinkun.accountbook.data.CaptureEvidence): Long {
+            val e = evidence.copy(id = this.evidence.size + 1L); this.evidence += e; return e.id
+        }
+        override suspend fun updateEvidence(evidence: com.qinkun.accountbook.data.CaptureEvidence) {
+            val i = this.evidence.indexOfFirst { it.id == evidence.id }; if (i >= 0) this.evidence[i] = evidence
+        }
+        override suspend fun evidenceById(id: Long) = evidence.firstOrNull { it.id == id }
+        override suspend fun evidenceFor(txId: Long) = evidence.filter { it.transactionId == txId }
+        override suspend fun evidenceByDigest(txId: Long, digest: String) =
+            evidence.firstOrNull { it.transactionId == txId && it.eventDigest == digest }
+        override suspend fun moveEvidence(fromId: Long, targetId: Long) {
+            evidence.replaceAll { if (it.transactionId == fromId) it.copy(transactionId = targetId) else it }
+        }
+        override suspend fun moveIdentity(identity: String, targetId: Long) {
+            if (identities.containsKey(identity)) identities[identity] = targetId
+        }
+        override suspend fun insertReview(item: com.qinkun.accountbook.data.ReviewItem): Long {
+            val r = item.copy(id = reviews.size + 1L); reviews += r; return r.id
+        }
+        override suspend fun updateReview(item: com.qinkun.accountbook.data.ReviewItem) {
+            val i = reviews.indexOfFirst { it.id == item.id }; if (i >= 0) reviews[i] = item
+        }
+        override suspend fun reviewById(id: Long) = reviews.firstOrNull { it.id == id }
+        override fun openReviews(): Flow<List<com.qinkun.accountbook.data.ReviewItem>> = emptyFlow()
+        override fun openSuspectCount(): Flow<Int> = emptyFlow()
+        override suspend fun openReviewsFor(txId: Long) =
+            reviews.filter { it.status == "OPEN" && (it.primaryTxId == txId || it.otherTxId == txId) }
+        override suspend fun repointReviewPrimary(fromId: Long, targetId: Long) {
+            reviews.replaceAll { if (it.primaryTxId == fromId) it.copy(primaryTxId = targetId) else it }
+        }
+        override suspend fun repointReviewOther(fromId: Long, targetId: Long) {
+            reviews.replaceAll { if (it.otherTxId == fromId) it.copy(otherTxId = targetId) else it }
+        }
+        override suspend fun closeSelfReviews(now: Long) {
+            reviews.replaceAll { if (it.status == "OPEN" && it.primaryTxId == it.otherTxId) it.copy(status = "MERGED", resolvedAt = now) else it }
+        }
+        override suspend fun openSuspectReviews(): List<com.qinkun.accountbook.data.ReviewItem> =
+            reviews.filter { it.status == "OPEN" && it.kind == "SUSPECT_DUPLICATE" }
         override suspend fun orderIdentities(id: Long): List<String> = identities.filter { it.value == id && it.key.startsWith("order:") }.keys.toList()
         override suspend fun insertIdentity(identity: CaptureIdentity): Long {
             if (identities.containsKey(identity.identity)) return -1L

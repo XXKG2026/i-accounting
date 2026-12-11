@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,12 +54,45 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppContextHolder.init(application)
+        logAppStart()
         com.qinkun.accountbook.service.KeepAlive.restoreIfNeeded(this)
         com.qinkun.accountbook.service.PaymentWatcher.restorePending(this)
         openAdd.value = intent?.getBooleanExtra(EXTRA_OPEN_ADD, false) ?: false
         setContent {
             AppTheme {
                 AppRoot(vm, openAdd)
+            }
+        }
+    }
+
+    /** 启动打点 + 顺手清理 7 天前的操作日志；任何失败都不影响启动 */
+    private fun logAppStart() {
+        val repo = com.qinkun.accountbook.data.Repo(this)
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            repo.opLog.record(
+                com.qinkun.accountbook.data.OperationLevel.INFO,
+                com.qinkun.accountbook.data.OperationModule.APP,
+                com.qinkun.accountbook.data.OpEvent.APP_START,
+                com.qinkun.accountbook.data.OperationResult.SUCCESS,
+                detail = mapOf("version" to version),
+            )
+            runCatching { repo.pruneOperationLogs(7) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.qinkun.accountbook.data.Repo(this@MainActivity).opLog.record(
+                    com.qinkun.accountbook.data.OperationLevel.INFO,
+                    com.qinkun.accountbook.data.OperationModule.APP,
+                    com.qinkun.accountbook.data.OpEvent.APP_FOREGROUND,
+                    com.qinkun.accountbook.data.OperationResult.SUCCESS,
+                )
             }
         }
     }

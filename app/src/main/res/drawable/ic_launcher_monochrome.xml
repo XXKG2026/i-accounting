@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 13+ 主题图标（单色层）：系统按壁纸取色染色，只看形状的 alpha。
+  小票用描边勾轮廓，「¥」和对勾保持同样位置，认得出是同一个图标。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M40,28 H62 A5,5 0 0 1 67,33 V74 L65,78 L63,74 L61,78 L59,74 L57,78 L55,74 L53,78 L51,74 L49,78 L47,74 L45,78 L43,74 L41,78 L39,74 L37,78 L35,74 V33 A5,5 0 0 1 40,28 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.6"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M45.5,36.5 L51,44.5 L56.5,36.5 M51,44.5 V55.5 M46,47 H56 M46,51.5 H56"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M66,58 A10.5,10.5 0 1 1 65.99,58 Z M60.8,68.6 L64.6,72.2 L71.4,65 L69.4,63.1 L64.6,68.2 L62.7,66.4 Z"
+        android:fillType="evenOdd" />
+</vector>

@@ -63,14 +63,101 @@ interface TransactionDao {
     @Insert
     suspend fun insertCaptureDiagnostic(log: CaptureLog): Long
 
+    // ---------------- v4.6：采集证据 ----------------
+
+    @Insert
+    suspend fun insertEvidence(evidence: CaptureEvidence): Long
+
+    @Update
+    suspend fun updateEvidence(evidence: CaptureEvidence)
+
+    @Query("SELECT * FROM capture_evidence WHERE id = :id LIMIT 1")
+    suspend fun evidenceById(id: Long): CaptureEvidence?
+
+    @Query("SELECT * FROM capture_evidence WHERE transactionId = :txId ORDER BY observedAt, id")
+    suspend fun evidenceFor(txId: Long): List<CaptureEvidence>
+
+    @Query("SELECT * FROM capture_evidence WHERE transactionId = :txId AND eventDigest = :digest LIMIT 1")
+    suspend fun evidenceByDigest(txId: Long, digest: String): CaptureEvidence?
+
+    @Query("UPDATE capture_evidence SET transactionId = :targetId WHERE transactionId = :fromId")
+    suspend fun moveEvidence(fromId: Long, targetId: Long)
+
+    @Query("UPDATE capture_identities SET transactionId = :targetId WHERE identity = :identity")
+    suspend fun moveIdentity(identity: String, targetId: Long)
+
+    // ---------------- v4.6：待确认事项 ----------------
+
+    @Insert
+    suspend fun insertReview(item: ReviewItem): Long
+
+    @Update
+    suspend fun updateReview(item: ReviewItem)
+
+    @Query("SELECT * FROM review_items WHERE id = :id LIMIT 1")
+    suspend fun reviewById(id: Long): ReviewItem?
+
+    @Query("SELECT * FROM review_items WHERE status = 'OPEN' ORDER BY createdAt DESC, id DESC")
+    fun openReviews(): Flow<List<ReviewItem>>
+
+    @Query("SELECT COUNT(*) FROM review_items WHERE status = 'OPEN' AND kind = 'SUSPECT_DUPLICATE'")
+    fun openSuspectCount(): Flow<Int>
+
+    @Query("SELECT * FROM review_items WHERE status = 'OPEN' AND (primaryTxId = :txId OR otherTxId = :txId)")
+    suspend fun openReviewsFor(txId: Long): List<ReviewItem>
+
+    @Query("UPDATE review_items SET primaryTxId = :targetId WHERE primaryTxId = :fromId")
+    suspend fun repointReviewPrimary(fromId: Long, targetId: Long)
+
+    @Query("UPDATE review_items SET otherTxId = :targetId WHERE otherTxId = :fromId")
+    suspend fun repointReviewOther(fromId: Long, targetId: Long)
+
+    @Query("UPDATE review_items SET status = 'MERGED', resolvedAt = :now WHERE status = 'OPEN' AND primaryTxId = otherTxId")
+    suspend fun closeSelfReviews(now: Long)
+
+    @Query("SELECT * FROM review_items WHERE status = 'OPEN' AND kind = 'SUSPECT_DUPLICATE'")
+    suspend fun openSuspectReviews(): List<ReviewItem>
+
+    /**
+     * 合并之后可能出现「同一对账目挂了两条待确认」或「主次顺序颠倒」。
+     * 去重、按时间归位；重复的那条标成 SUPERSEDED，不再打扰用户。
+     */
+    @androidx.room.Transaction
+    suspend fun normalizeSuspects(now: Long) {
+        val seen = HashSet<Pair<Long, Long>>()
+        for (r in openSuspectReviews()) {
+            val other = r.otherTxId ?: continue
+            val a = byId(r.primaryTxId) ?: continue
+            val b = byId(other) ?: continue
+            val older = if (a.occurredAt <= b.occurredAt) a.id else b.id
+            val newer = if (older == a.id) b.id else a.id
+            val key = minOf(older, newer) to maxOf(older, newer)
+            if (!seen.add(key)) {
+                updateReview(r.copy(status = ReviewItem.SUPERSEDED, resolvedAt = now))
+            } else if (older != r.primaryTxId || newer != other) {
+                updateReview(r.copy(primaryTxId = older, otherTxId = newer))
+            }
+        }
+    }
+
     /** Event replay and explicit order aliases are registered atomically with the business write. */
     @androidx.room.Transaction
-    suspend fun insertIfNew(
+    suspend fun insertIfNewOutcome(
         tx: Transaction,
         eventId: String? = null,
         orderKeys: Set<String> = TwinRules.orderKeys(tx),
         channel: CaptureChannel? = null,
-    ): Long {
+        /** 非支付宝通道的证据标记（[CaptureChannel.GENERIC_NOTIFICATION] / [CaptureChannel.GENERIC_PAGE]） */
+        sourceKind: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ): CaptureOutcome {
+        val eventDigest = eventId?.takeIf { it.isNotBlank() }?.let { TwinRules.digest(it) } ?: ""
+        val evidenceChannel = channel?.name ?: sourceKind ?: CaptureChannel.UNKNOWN
+        // 这次采集新登记的身份：拆分时要原样搬到分出来的那笔
+        val registered = mutableListOf<String>()
+        suspend fun register(identity: String, id: Long) {
+            if (insertIdentity(CaptureIdentity(identity, id)) != -1L) registered += identity
+        }
         // Text (including the empty string), merchant and time are not collection identities.
         var eventKey = eventId?.takeIf { it.isNotBlank() }?.let {
             "event:${tx.sourceApp}:${tx.type}:${tx.amountCents}:${TwinRules.digest(it)}"
@@ -91,8 +178,36 @@ interface TransactionDao {
                 val digest = TwinRules.digest(eventId!!)
                 val identity = "channel:${captureChannel.name}:${tx.occurredAt}:$digest" +
                     if (TwinRules.hasAmbiguousOrders(tx)) ":blocked" else ""
-                if (!hasIdentity(identity)) insertIdentity(CaptureIdentity(identity, id))
+                if (!hasIdentity(identity)) register(identity, id)
             }
+        }
+        suspend fun snapshot(txId: Long, decision: String, reason: String) = CaptureEvidence(
+            transactionId = txId, eventDigest = eventDigest, channel = evidenceChannel,
+            observedAt = tx.occurredAt, amountCents = tx.amountCents, type = tx.type,
+            merchant = tx.merchant, category = tx.category, note = tx.note,
+            sourceApp = tx.sourceApp, rawText = tx.rawText, decision = decision, reason = reason,
+            identities = registered.joinToString("\n"),
+        )
+        /** 同一事件的后续回调补登记了身份（迟到的订单号）：并进原证据，拆分时一起搬走 */
+        suspend fun appendToEvidence(txId: Long) {
+            if (eventDigest.isBlank() || registered.isEmpty()) return
+            val ev = evidenceByDigest(txId, eventDigest) ?: return
+            val merged = (ev.identities.lines() + registered).filter { it.isNotBlank() }.distinct()
+            updateEvidence(ev.copy(identities = merged.joinToString("\n")))
+        }
+        /**
+         * 同一事件重绘（页面再次渲染、商户从「未识别」变成真名）：把新内容写回那条证据。
+         * 不写回的话，用户之后拆开自动合并，重绘带来的文本和商户会两边都没有。
+         */
+        suspend fun refreshEvidence(txId: Long, fresh: Transaction) {
+            if (eventDigest.isBlank()) return
+            val ev = evidenceByDigest(txId, eventDigest) ?: return
+            val raw = listOf(ev.rawText, fresh.rawText).filter { it.isNotBlank() }.distinct()
+                .joinToString(System.lineSeparator())
+            val merchant = if (TwinRules.isRealMerchant(fresh.merchant) && !TwinRules.isRealMerchant(ev.merchant))
+                fresh.merchant else ev.merchant
+            val note = listOf(ev.note, fresh.note).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+            updateEvidence(ev.copy(rawText = raw, merchant = merchant, note = note))
         }
         suspend fun mergeCapture(existing: Transaction, fresh: Transaction): Transaction {
             val merged = TwinRules.merge(existing, fresh)
@@ -130,16 +245,24 @@ interface TransactionDao {
                 // order. Move every replay alias before removing the redundant ledger row.
                 update(mergeCapture(mergeCapture(replay, other), tx))
                 moveIdentities(other.id, replay.id)
+                // 证据和待确认事项要先挪过来，否则删行时被 CASCADE 一起删掉
+                moveEvidence(other.id, replay.id)
+                repointReviewPrimary(other.id, replay.id)
+                repointReviewOther(other.id, replay.id)
+                closeSelfReviews(now)
                 deleteById(other.id)
-                orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
+                orders.forEach { register(it, replay.id) }
             } else if (owners.all { it.id == replay.id }) {
-                orders.forEach { insertIdentity(CaptureIdentity(it, replay.id)) }
+                orders.forEach { register(it, replay.id) }
                 if (TwinRules.compatibleEvidence(replay, tx)) {
                     update(mergeCapture(replay, tx))
                 }
             }
             markChannel(replay.id)
-            return -1L
+            appendToEvidence(replay.id)
+            refreshEvidence(replay.id, tx)
+            normalizeSuspects(now)
+            return CaptureOutcome(-1L, CaptureOutcome.REPLAY, "同一采集事件，已处理", targetId = replay.id)
         }
         val matches = orders.mapNotNull { findIdentity(it) }.distinctBy { it.id }
         // Contradictory aliases must not silently select whichever order happened to be first.
@@ -168,13 +291,161 @@ interface TransactionDao {
             success = false, reason = "alipay_channel_ambiguous: 保留独立账目，候选不唯一",
         ))
         val twin = strong ?: fallback.singleOrNull()
+        // 合并原因要在登记本次通道之前算：只看对方已有的证据
+        val twinChannels = twin?.let { channelIdentities(it.id) }.orEmpty()
         val id = if (twin != null) {
             update(mergeCapture(twin, tx))
             twin.id
         } else insert(tx)
         markChannel(id)
-        (orders + listOfNotNull(eventKey)).forEach { insertIdentity(CaptureIdentity(it, id)) }
-        return if (twin != null) -1L else id
+        (orders + listOfNotNull(eventKey)).forEach { register(it, id) }
+
+        val thisLabel = CaptureChannel.labelOf(evidenceChannel)
+        if (twin != null) {
+            val heuristic = strong == null
+            val reason = if (!heuristic) {
+                "订单号一致，和 #${twin.id} 是同一笔"
+            } else {
+                val others = twinChannels.mapNotNull { it.split(':').getOrNull(1) }.distinct()
+                    .joinToString("、") { CaptureChannel.labelOf(it) }
+                val times = twinChannels.mapNotNull { it.split(':').getOrNull(2)?.toLongOrNull() }
+                val gap = times.maxOfOrNull { abs(it - tx.occurredAt) } ?: 0L
+                "自动合并：$others + $thisLabel，相隔 $gap 毫秒，金额和方向一致，没有订单号"
+            }
+            val evidenceId = insertEvidence(snapshot(twin.id, CaptureEvidence.MERGED, reason))
+            // 没有订单号的合并是推断：列进「待确认」，给用户拆开的机会
+            if (heuristic) insertReview(ReviewItem(
+                kind = ReviewItem.AUTO_MERGED, primaryTxId = twin.id, otherTxId = null,
+                evidenceId = evidenceId, reason = reason, createdAt = now,
+            ))
+            return CaptureOutcome(-1L,
+                if (heuristic) CaptureOutcome.AUTO_MERGED else CaptureOutcome.ORDER_MERGED,
+                reason, targetId = twin.id)
+        }
+
+        insertEvidence(snapshot(id, CaptureEvidence.INSERTED,
+            if (fallback.size > 1) "新记一笔：附近有 ${fallback.size} 笔同额记录，分不清是哪笔，未合并"
+            else "新记一笔（$thisLabel）"))
+
+        // 疑似重复：证据不够合并，但金额、方向一致且时间接近 —— 不合并，交给用户确认。
+        // 覆盖：同一付款页离开再进入、自动合并窗口外才到的第二路采集、候选不唯一。
+        var suspects = 0
+        if (eventKey != null) {
+            val nearby = findTwinCandidates(
+                tx.amountCents, tx.occurredAt - CaptureChannel.SUSPECT_WINDOW_MS,
+                tx.occurredAt + CaptureChannel.SUSPECT_WINDOW_MS, tx.occurredAt,
+            ).filter { old -> old.id != id && TwinRules.compatibleEvidence(old, tx) && !conflictsWith(old) }
+            (fallback + nearby).filter { it.id != id }.distinctBy { it.id }.take(CaptureChannel.MAX_SUSPECTS).forEach { old ->
+                val gap = abs(old.occurredAt - tx.occurredAt)
+                val older = if (old.occurredAt <= tx.occurredAt) old.id else id
+                val newer = if (older == id) old.id else id
+                insertReview(ReviewItem(
+                    kind = ReviewItem.SUSPECT_DUPLICATE, primaryTxId = older, otherTxId = newer,
+                    evidenceId = null, createdAt = now,
+                    reason = "疑似重复：和 #${old.id} 金额、方向一致，相隔 ${gap / 1000} 秒，" +
+                        if (fallback.any { it.id == old.id }) "附近同额记录不止一笔，没有自动合并"
+                        else "证据不足以自动合并",
+                ))
+                suspects++
+            }
+        }
+        if (suspects > 0) normalizeSuspects(now)
+        return CaptureOutcome(id, CaptureOutcome.INSERTED,
+            if (fallback.size > 1) "候选不唯一，保留独立账目" else "新记一笔",
+            suspectCount = suspects, targetId = null)
+    }
+
+    /** 兼容旧调用：只要账目 id。新代码用 [insertIfNewOutcome] 拿决策结果。 */
+    suspend fun insertIfNew(
+        tx: Transaction,
+        eventId: String? = null,
+        orderKeys: Set<String> = TwinRules.orderKeys(tx),
+        channel: CaptureChannel? = null,
+        sourceKind: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ): Long = insertIfNewOutcome(tx, eventId, orderKeys, channel, sourceKind, now).id
+
+    /**
+     * 把一次自动合并拆开：被并进来的那条证据按快照还原成独立的一笔，
+     * 它登记过的身份一起搬走，之后它的重放回调会落到新账目上，不会再被并回去。
+     * 返回新账目的 id；拆不了返回 null。
+     */
+    @androidx.room.Transaction
+    suspend fun splitAutoMerge(reviewId: Long, now: Long = System.currentTimeMillis()): Long? {
+        val review = reviewById(reviewId) ?: return null
+        if (review.status != ReviewItem.OPEN || review.kind != ReviewItem.AUTO_MERGED) return null
+        val ev = review.evidenceId?.let { evidenceById(it) } ?: return null
+        val owner = byId(ev.transactionId) ?: return null
+        val remaining = evidenceFor(owner.id).filter { it.id != ev.id }
+        if (remaining.isEmpty()) return null
+
+        val newId = insert(Transaction(
+            amountCents = ev.amountCents, type = ev.type, category = ev.category,
+            merchant = ev.merchant, sourceApp = ev.sourceApp, note = ev.note,
+            occurredAt = ev.observedAt, rawText = ev.rawText, createdAt = now,
+        ))
+        ev.identities.lines().filter { it.isNotBlank() }.forEach { moveIdentity(it, newId) }
+        updateEvidence(ev.copy(transactionId = newId, decision = CaptureEvidence.SPLIT,
+            reason = "已拆开：从 #${owner.id} 分出（原因：${ev.reason}）"))
+
+        // 原账目只去掉「来自被拆证据」的部分；用户改过的分类、备注保持不动
+        fun onlyFromSplit(value: String, pick: (CaptureEvidence) -> String) =
+            value == pick(ev) && remaining.none { pick(it) == value }
+        val merchant = if (onlyFromSplit(owner.merchant) { it.merchant })
+            remaining.map { it.merchant }.firstOrNull { TwinRules.isRealMerchant(it) } ?: remaining.first().merchant
+        else owner.merchant
+        val sourceApp = if (onlyFromSplit(owner.sourceApp) { it.sourceApp }) remaining.first().sourceApp else owner.sourceApp
+        // 备注按「 · 」段落拆：只去掉确实来自被拆证据、且别的证据没有的段落
+        val splitNote = ev.note.split(" · ").filter { it.isNotBlank() }.toSet()
+        val remainingNote = remaining.flatMap { it.note.split(" · ") }.filter { it.isNotBlank() }.toSet()
+        val note = owner.note.split(" · ").filter { it.isNotBlank() }
+            .filter { it !in splitNote || it in remainingNote }.joinToString(" · ")
+        // 原文：其余证据的原文 + 任何证据都解释不了的孤儿行（老数据、手动补的内容）
+        val allEvidenceLines = (remaining + ev).flatMap { it.rawText.lines() }.filter { it.isNotBlank() }.toSet()
+        val orphanLines = owner.rawText.lines().filter { it.isNotBlank() && it !in allEvidenceLines }
+        val raw = (remaining.map { it.rawText }.filter { it.isNotBlank() } + orphanLines)
+            .distinct().joinToString(System.lineSeparator())
+        val before = owner
+        val after = owner.copy(merchant = merchant, sourceApp = sourceApp, note = note,
+            rawText = raw.ifBlank { owner.rawText })
+        update(after)
+        updateReview(review.copy(status = ReviewItem.SPLIT, resolvedAt = now))
+        insertCaptureDiagnostic(ManualAudit.log("拆分", before, after, now,
+            extra = "新账目 #$newId"))
+        return newId
+    }
+
+    /** 用户确认「疑似重复」是同一笔：并成较早那笔，较新那笔的证据、身份都搬过来后删除。 */
+    @androidx.room.Transaction
+    suspend fun mergeSuspect(reviewId: Long, now: Long = System.currentTimeMillis()): Long? {
+        val review = reviewById(reviewId) ?: return null
+        if (review.status != ReviewItem.OPEN || review.kind != ReviewItem.SUSPECT_DUPLICATE) return null
+        val keep = byId(review.primaryTxId) ?: return null
+        val drop = review.otherTxId?.let { byId(it) } ?: return null
+        if (keep.amountCents != drop.amountCents || keep.type != drop.type) return null
+        // 用户确认过的合并：分类以保留那笔为准（可能是用户改过的）
+        val merged = TwinRules.merge(keep, drop).copy(category = keep.category)
+        update(merged)
+        moveIdentities(drop.id, keep.id)
+        moveEvidence(drop.id, keep.id)
+        repointReviewPrimary(drop.id, keep.id)
+        repointReviewOther(drop.id, keep.id)
+        updateReview(review.copy(otherTxId = keep.id, status = ReviewItem.MERGED, resolvedAt = now))
+        normalizeSuspects(now)
+        deleteById(drop.id)
+        // 审计记「保留那笔的前后状态」，被删那笔写进 extra —— 只说后半段没法复盘
+        insertCaptureDiagnostic(ManualAudit.log("合并", keep, merged, now,
+            extra = "并入 #${drop.id}（${drop.yuanText} ${drop.merchant}）"))
+        return keep.id
+    }
+
+    /** 用户确认是两笔 / 确认自动合并没问题：只改状态，不动账目 */
+    @androidx.room.Transaction
+    suspend fun resolveReview(reviewId: Long, status: String, now: Long = System.currentTimeMillis()): Boolean {
+        val review = reviewById(reviewId) ?: return false
+        if (review.status != ReviewItem.OPEN) return false
+        updateReview(review.copy(status = status, resolvedAt = now))
+        return true
     }
 
     /**

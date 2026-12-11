@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  图标底色：薄荷青 → 天蓝 斜向渐变
-  配色思路：桌面上绿(微信)、红(小红书/头条)、蓝(支付宝)、黑(抖音)已被占，
-  这里取「薄荷青→天蓝」的高饱和过渡色，鲜亮、干净，又不与它们撞色。
+  v4.6 图标底色：鼠尾草绿斜向渐变，和 App 内的主色（#4F6F63）同一族，
+  桌面上看到图标、打开 App 是同一套颜色。左上略亮、右下略深，带一点立体感。
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
@@ -19,8 +18,8 @@
                 android:startY="0"
                 android:endX="108"
                 android:endY="108"
-                android:startColor="#2BF0C2"
-                android:endColor="#0EB4F0" />
+                android:startColor="#6C9484"
+                android:endColor="#3A5A4E" />
         </aapt:attr>
     </path>
 </vector>

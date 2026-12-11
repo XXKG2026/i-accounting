@@ -7,6 +7,10 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.qinkun.accountbook.data.CaptureChannel
 import com.qinkun.accountbook.data.CaptureLog
+import com.qinkun.accountbook.data.OpEvent
+import com.qinkun.accountbook.data.OperationLevel
+import com.qinkun.accountbook.data.OperationModule
+import com.qinkun.accountbook.data.OperationResult
 import com.qinkun.accountbook.data.Repo
 import com.qinkun.accountbook.data.TwinRules
 import com.qinkun.accountbook.data.Transaction
@@ -25,6 +29,12 @@ class NotifyListener : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         repo = Repo(this)
+    }
+
+    override fun onListenerConnected() {
+        Log.i(TAG, "通知监听已连接")
+        repo.opLog.recordAsync(scope, OperationLevel.INFO, OperationModule.NOTIFY,
+            OpEvent.SERVICE_CONNECTED, OperationResult.SUCCESS)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -80,15 +90,27 @@ class NotifyListener : NotificationListenerService() {
             else -> null
         } else null
         val at = if (sbn.postTime > 0) sbn.postTime else System.currentTimeMillis()
+        // 采集事件摘要：操作日志里只存摘要，不存原始 key 和包名细节
+        val eventDigest = if (sbn.postTime > 0)
+            TwinRules.digest("notification:$pkg:${sbn.key}:${sbn.postTime}") else null
 
         // 日志用的原文（脱敏后），失败时也要留下，方便事后排查
         val logTitle = PiiMasker.mask(title)
         val logText = PiiMasker.mask(TransactionParser.mergeFields(texts + extraFields).joinToString(" / "))
 
         scope.launch {
+            repo.opLog.record(OperationLevel.INFO, OperationModule.NOTIFY,
+                OpEvent.NOTIFICATION_RECEIVED, OperationResult.SUCCESS,
+                eventDigest = eventDigest,
+                detail = mapOf("app" to appName, "title" to logTitle,
+                    "channel" to (channel?.name ?: "NONE"), "fieldCount" to texts.size))
             try {
                 if (parsed == null) {
                     Log.d(TAG, "未记账（${failReason ?: "未知"}）: ${title.take(40)}")
+                    repo.opLog.record(OperationLevel.INFO, OperationModule.NOTIFY,
+                        OpEvent.NOTIFICATION_REJECTED, OperationResult.REJECTED,
+                        eventDigest = eventDigest,
+                        detail = mapOf("app" to appName, "reason" to (failReason ?: "未识别")))
                     repo.addCaptureLog(
                         CaptureLog(
                             at = at, sourceApp = appName,
@@ -109,7 +131,12 @@ class NotifyListener : NotificationListenerService() {
                     ?: TransactionParser.guessCategory(
                         parsed.sourceApp, parsed.merchant, parsed.rawText, parsed.type
                     )
-                val id = repo.addIfNew(
+                repo.opLog.record(OperationLevel.INFO, OperationModule.PARSER,
+                    OpEvent.NOTIFICATION_PARSED, OperationResult.SUCCESS,
+                    eventDigest = eventDigest,
+                    detail = mapOf("amountCents" to parsed.amountCents, "type" to parsed.type.name,
+                        "merchant" to maskedMerchant, "category" to category))
+                val outcome = repo.addIfNewOutcome(
                     Transaction(
                         amountCents = parsed.amountCents,
                         type = parsed.type,
@@ -125,6 +152,7 @@ class NotifyListener : NotificationListenerService() {
                     // from another callback for the same posting; direction/source/amount are
                     // additionally scoped by the DAO. No identity is guessed for invalid times.
                     channel = channel,
+                    sourceKind = CaptureChannel.GENERIC_NOTIFICATION,
                     eventId = if (sbn.postTime > 0) "notification:$pkg:${sbn.key}:${sbn.postTime}" else null,
                     orderKeys = TwinRules.orderKeys(Transaction(
                         amountCents = parsed.amountCents, type = parsed.type,
@@ -132,9 +160,17 @@ class NotifyListener : NotificationListenerService() {
                     )),
                 )
 
-                val isDup = id < 0
+                val isDup = !outcome.inserted
                 val yuan = String.format("%.2f", parsed.amountCents / 100.0)
                 val dir = if (parsed.type.name == "EXPENSE") "支出" else "收入"
+                repo.opLog.record(OperationLevel.INFO, OperationModule.DATABASE,
+                    if (isDup) OpEvent.NOTIFICATION_WRITE_DUPLICATE else OpEvent.NOTIFICATION_WRITE_SUCCESS,
+                    if (isDup) OperationResult.REJECTED else OperationResult.SUCCESS,
+                    transactionId = outcome.targetId ?: outcome.id.takeIf { it > 0 },
+                    eventDigest = eventDigest,
+                    detail = mapOf("decision" to outcome.kind, "reason" to outcome.reason,
+                        "amountCents" to parsed.amountCents, "type" to parsed.type.name,
+                        "suspects" to outcome.suspectCount))
                 repo.addCaptureLog(
                     CaptureLog(
                         at = at, sourceApp = appName,
@@ -153,6 +189,10 @@ class NotifyListener : NotificationListenerService() {
                 }
             } catch (ex: Exception) {
                 Log.e(TAG, "入库失败", ex)
+                repo.opLog.record(OperationLevel.ERROR, OperationModule.DATABASE,
+                    OpEvent.TX_TRANSACTION_FAILED, OperationResult.FAILED,
+                    eventDigest = eventDigest, error = ex,
+                    detail = mapOf("from" to "NOTIFICATION"))
                 runCatching {
                     repo.addCaptureLog(
                         CaptureLog(
@@ -178,19 +218,6 @@ class NotifyListener : NotificationListenerService() {
         // 每次重启攒一条，久了进程里躺一堆死协程。
         scope.cancel()
         super.onDestroy()
-    }
-
-    override fun onListenerConnected() {
-        Log.i(TAG, "通知监听已连接")
-    }
-
-    override fun onListenerDisconnected() {
-        Log.w(TAG, "通知监听已断开，尝试请求系统重新绑定")
-        // v4.0：断开后主动请求重绑。不请求的话，部分 ROM 上要等到下次重启
-        // 或用户手动关开一次权限才会恢复 —— 中间这段时间的账全漏。
-        runCatching {
-            NotificationListenerService.requestRebind(ComponentName(this, NotifyListener::class.java))
-        }.onFailure { Log.e(TAG, "请求重绑失败", it) }
     }
 
     companion object {
