@@ -242,6 +242,14 @@ class V46Test {
             .filter { it.amountCents == amount && it.occurredAt in from..to }
             .sortedBy { kotlin.math.abs(it.occurredAt - center) }
 
+        // v4.9 同页面重扫候选：同来源 + 同商户 + 同方向
+        override suspend fun findRescanCandidates(
+            sourceApp: String, merchant: String, type: TxType, from: Long, to: Long, center: Long
+        ): List<Transaction> = rows
+            .filter { it.sourceApp == sourceApp && it.merchant == merchant &&
+                it.type == type && it.occurredAt in from..to }
+            .sortedBy { kotlin.math.abs(it.occurredAt - center) }
+
         override suspend fun insert(tx: Transaction): Long {
             val id = nextId++
             rows += tx.copy(id = id)

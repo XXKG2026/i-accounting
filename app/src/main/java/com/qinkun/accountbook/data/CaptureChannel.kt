@@ -24,6 +24,18 @@ enum class CaptureChannel(val label: String) {
         const val GENERIC_PAGE = "RESULT_PAGE"
         const val UNKNOWN = "UNKNOWN"
 
+        /**
+         * v4.9 通用通道关联窗：不同 App（美团通知 + 支付宝提醒）对同一笔付款各自记一条时，
+         * 金额和方向一致即视为同一笔。只覆盖跨 App，不覆盖同 App 连续同额付款。
+         */
+        const val GENERIC_WINDOW_MS = 10_000L
+
+        /**
+         * v4.9 同页面重扫窗：同一 App、同一商户的付款页被重复采集时，
+         * 后一次可能是页面重绘/金额读错。窗口内保留先到的金额，不新增账目。
+         */
+        const val RESCAN_WINDOW_MS = 3_000L
+
         fun labelOf(channel: String): String = when (channel) {
             GENERIC_NOTIFICATION -> "通知"
             GENERIC_PAGE -> "付款页"

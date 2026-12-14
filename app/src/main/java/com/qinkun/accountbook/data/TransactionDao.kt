@@ -32,6 +32,22 @@ interface TransactionDao {
     )
     suspend fun findTwinCandidates(amount: Long, from: Long, to: Long, center: Long): List<Transaction>
 
+    /**
+     * v4.9 同页面重扫候选：同一 App、同一商户、同方向，时间窗口内已记的账目。
+     * 付款页重绘会把同一笔再采一次，金额还可能读错（18.49 → 18.32），按金额查不到，只能按商户查。
+     */
+    @Query(
+        """SELECT * FROM transactions
+           WHERE sourceApp = :sourceApp
+             AND merchant = :merchant
+             AND type = :type
+             AND occurredAt BETWEEN :from AND :to
+           ORDER BY ABS(occurredAt - :center)"""
+    )
+    suspend fun findRescanCandidates(
+        sourceApp: String, merchant: String, type: TxType, from: Long, to: Long, center: Long,
+    ): List<Transaction>
+
     @Insert
     suspend fun insert(tx: Transaction): Long
 
@@ -290,11 +306,43 @@ interface TransactionDao {
             text = "channel=${captureChannel?.name}; candidates=${fallback.map { it.id }}",
             success = false, reason = "alipay_channel_ambiguous: 保留独立账目，候选不唯一",
         ))
-        val twin = strong ?: fallback.singleOrNull()
+        // v4.9 通用通道关联（支付宝之外）：美团/微信等同样存在「一笔付款被两路采集」，
+        // 旧逻辑只在支付宝双通道内做归并，其余场景一律记两条。命中即自动合并，
+        // 同时写一条 AUTO_MERGED 待确认项，用户可一键拆开。
+        // 只对真实自动采集（sourceKind 非空）生效：手动记账、导入、裸调用一律不参与。
+        val generic = if (strong == null && fallback.isEmpty() && sourceKind != null &&
+            !TwinRules.hasAmbiguousOrders(tx)) {
+            val byAmount = findTwinCandidates(
+                tx.amountCents, tx.occurredAt - CaptureChannel.GENERIC_WINDOW_MS,
+                tx.occurredAt + CaptureChannel.GENERIC_WINDOW_MS, tx.occurredAt,
+            )
+            // 付款页重绘会把同一笔再采一次，金额还可能读错，按金额查不到，得按商户查
+            val byMerchant = if (TwinRules.isRealMerchant(tx.merchant))
+                findRescanCandidates(
+                    tx.sourceApp, tx.merchant.trim(), tx.type,
+                    tx.occurredAt - CaptureChannel.RESCAN_WINDOW_MS,
+                    tx.occurredAt + CaptureChannel.RESCAN_WINDOW_MS, tx.occurredAt,
+                ) else emptyList()
+            (byAmount + byMerchant).filter { old ->
+                old.id != tx.id && !conflictsWith(old) && TwinRules.genericRuleOf(old, tx) != null
+            }.distinctBy { it.id }
+        } else emptyList()
+        if (generic.size > 1) insertCaptureDiagnostic(CaptureLog(
+            at = tx.occurredAt, sourceApp = tx.sourceApp, title = "通用通道关联",
+            text = "candidates=${generic.map { it.id }}",
+            success = false, reason = "generic_ambiguous: 候选不唯一，保留独立账目",
+        ))
+        val genericTwin = generic.singleOrNull()
+        val twin = strong ?: fallback.singleOrNull() ?: genericTwin
         // 合并原因要在登记本次通道之前算：只看对方已有的证据
         val twinChannels = twin?.let { channelIdentities(it.id) }.orEmpty()
         val id = if (twin != null) {
-            update(mergeCapture(twin, tx))
+            // 规则 1（一收一支）合并后必须落在「支出」上：收入那条是截止进度通知的方向误判
+            val merged = if (genericTwin != null &&
+                TwinRules.genericRuleOf(genericTwin, tx) == TwinRules.DIRECTION_CLASH)
+                TwinRules.merge(twin, tx).copy(type = if (twin.type == TxType.EXPENSE) twin.type else tx.type)
+            else mergeCapture(twin, tx)
+            update(merged)
             twin.id
         } else insert(tx)
         markChannel(id)
@@ -303,14 +351,24 @@ interface TransactionDao {
         val thisLabel = CaptureChannel.labelOf(evidenceChannel)
         if (twin != null) {
             val heuristic = strong == null
-            val reason = if (!heuristic) {
-                "订单号一致，和 #${twin.id} 是同一笔"
-            } else {
-                val others = twinChannels.mapNotNull { it.split(':').getOrNull(1) }.distinct()
-                    .joinToString("、") { CaptureChannel.labelOf(it) }
-                val times = twinChannels.mapNotNull { it.split(':').getOrNull(2)?.toLongOrNull() }
-                val gap = times.maxOfOrNull { abs(it - tx.occurredAt) } ?: 0L
-                "自动合并：$others + $thisLabel，相隔 $gap 毫秒，金额和方向一致，没有订单号"
+            val rule = genericTwin?.let { TwinRules.genericRuleOf(it, tx) }
+            val reason = when {
+                !heuristic -> "订单号一致，和 #${twin.id} 是同一笔"
+                rule != null -> {
+                    val gap = abs(twin.occurredAt - tx.occurredAt)
+                    "自动合并：和 #${twin.id} 相隔 $gap 毫秒，" + when (rule) {
+                        TwinRules.DIRECTION_CLASH -> "金额一致但方向相反，判为同一笔（保留支出）"
+                        TwinRules.CROSS_APP -> "不同 App 记了同一笔，金额和方向一致"
+                        else -> "同一付款页被重复采集，保留先到的金额"
+                    }
+                }
+                else -> {
+                    val others = twinChannels.mapNotNull { it.split(':').getOrNull(1) }.distinct()
+                        .joinToString("、") { CaptureChannel.labelOf(it) }
+                    val times = twinChannels.mapNotNull { it.split(':').getOrNull(2)?.toLongOrNull() }
+                    val gap = times.maxOfOrNull { abs(it - tx.occurredAt) } ?: 0L
+                    "自动合并：$others + $thisLabel，相隔 $gap 毫秒，金额和方向一致，没有订单号"
+                }
             }
             val evidenceId = insertEvidence(snapshot(twin.id, CaptureEvidence.MERGED, reason))
             // 没有订单号的合并是推断：列进「待确认」，给用户拆开的机会

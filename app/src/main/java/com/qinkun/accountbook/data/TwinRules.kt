@@ -1,6 +1,7 @@
 package com.qinkun.accountbook.data
 
 import java.security.MessageDigest
+import kotlin.math.abs
 
 /**
  * 「是不是同一笔」的判定（纯逻辑，方便单测）。
@@ -79,6 +80,46 @@ object TwinRules {
             old.sourceApp != "手动" && tx.sourceApp != "手动" &&
             (old.sourceApp == tx.sourceApp || isCrossChannel(old, tx)) &&
             compatibleMerchants(old, tx)
+
+    /**
+     * v4.9 非支付宝通道的通用去重判定：返回合并理由，null 表示不该合并。
+     *
+     * 支付宝走通道身份那条确定性链路；其他 App 没有通道身份，只能靠「金额/商户 + 极短间隔」，
+     * 因此每条规则都收得很紧，宁可漏合并也不吞掉真实的独立付款。
+     *
+     *  1. 方向冲突：同一笔被解析成一收一支（自动缴费进度通知 + 交易提醒），同额同秒，且都不含「退款」
+     *  2. 跨 App：美团通知 + 支付宝提醒各记一条，同额同向，10 秒内
+     *  3. 页面重扫：同一 App 同一商户的付款页被重复采集（后一次金额可能读错），3 秒内
+     */
+    fun genericRuleOf(old: Transaction, tx: Transaction): String? {
+        if (old.id == tx.id && old.id != 0L) return null
+        if (old.sourceApp == "手动" || tx.sourceApp == "手动") return null
+        val gap = abs(old.occurredAt - tx.occurredAt)
+        val touchesRefund = (listOf(old, tx).any { it.rawText.contains("退款") || it.note.contains("退款") })
+
+        // 规则 1：一收一支同额同秒 —— 同一次缴费事件被两路解析成两个方向
+        if (!touchesRefund && old.amountCents == tx.amountCents && old.type != tx.type &&
+            gap <= CaptureChannel.WINDOW_MS &&
+            (old.sourceApp == tx.sourceApp || isCrossChannel(old, tx))
+        ) return DIRECTION_CLASH
+
+        // 规则 2：不同 App 各自记了同一笔（只认跨 App，同 App 同额交给规则 3 的商户约束）
+        if (old.sourceApp != tx.sourceApp && compatibleEvidence(old, tx) &&
+            gap <= CaptureChannel.GENERIC_WINDOW_MS
+        ) return CROSS_APP
+
+        // 规则 3：同一付款页被重复采集，金额可能读错一位（18.49 → 18.32），保留先到的那条
+        if (old.sourceApp == tx.sourceApp && old.type == tx.type &&
+            isRealMerchant(old.merchant) && old.merchant.trim() == tx.merchant.trim() &&
+            gap <= CaptureChannel.RESCAN_WINDOW_MS
+        ) return PAGE_RESCAN
+
+        return null
+    }
+
+    const val DIRECTION_CLASH = "方向冲突"
+    const val CROSS_APP = "跨 App"
+    const val PAGE_RESCAN = "页面重扫"
 
     val PAYMENT_METHOD_MARKERS = listOf(
         "零钱通", "零钱", "余额宝", "账户余额", "花呗", "信用卡", "储蓄卡", "银行卡", "亲情卡",
