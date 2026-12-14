@@ -116,6 +116,20 @@ class V49GenericDedupTest {
         assertEquals(4133, rows().single().amountCents)
     }
 
+    /** 真机事故原文回放（12-14 12:02 那笔 ¥41.33）：3821 通知先入库，3820 付款页补采 */
+    @Test fun realDeviceIncidentReplay() = runBlocking {
+        saveKind(Transaction(amountCents = 4133, type = TxType.EXPENSE,
+            merchant = "美团（未识别商户）", sourceApp = "美团", occurredAt = 1797220941911L,
+            rawText = "您已成功付款41.33元\n您的美团订单已支付成功，点击查看详情>"),
+            "real-n", CaptureChannel.GENERIC_NOTIFICATION)
+        saveKind(Transaction(amountCents = 4133, type = TxType.EXPENSE,
+            merchant = "美团", sourceApp = "美团", occurredAt = 1797220942532L,
+            rawText = "[美团 付款页] 支付成功 / ¥41.33 / 支付方式 / 招商银行信用卡(7161) / 头像 / 您已达标(49/49)次"),
+            "real-p", CaptureChannel.GENERIC_PAGE)
+        assertEquals(1, rows().size)
+        assertEquals(4133, rows().single().amountCents)
+    }
+
     /** 反例：同 App、同通道、同额同向的两次采集各自成活（会话层职责，去重层不能吞） */
     @Test fun sameAppSameChannelStaysSeparate() = runBlocking {
         save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "云酱酱米线",

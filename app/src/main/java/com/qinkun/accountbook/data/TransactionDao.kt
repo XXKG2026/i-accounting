@@ -68,7 +68,7 @@ interface TransactionDao {
     suspend fun channelIdentities(id: Long): List<String>
 
     /** v4.9 [CaptureChannel.GENERIC_NOTIFICATION] / [CaptureChannel.GENERIC_PAGE] 采集通道标记 */
-    @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'kind:%'")
+    @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'kind:%' ORDER BY identity")
     suspend fun kindIdentities(id: Long): List<String>
 
     @Query("SELECT EXISTS(SELECT 1 FROM capture_identities WHERE identity = :identity)")
@@ -204,7 +204,9 @@ interface TransactionDao {
         // v4.9 采集通道标记（通知 / 付款页）：同一笔付款可被两条通道各记一次，
         // 只有「通道不同」才允许自动合并——同通道的两次采集由 PaymentCaptureSession 负责。
         suspend fun markKind(id: Long) {
-            if (sourceKind != null) {
+            // 已被合并的行保留它原本的通道标记，不再追加本次的——一行只认一个采集通道，
+            // 否则后续 kindIdentities 会返回两个值，配对时可能取错。
+            if (sourceKind != null && kindIdentities(id).isEmpty()) {
                 val identity = "kind:$sourceKind:$id"
                 if (!hasIdentity(identity)) register(identity, id)
             }
