@@ -91,7 +91,10 @@ object TwinRules {
      *  2. 跨 App：美团通知 + 支付宝提醒各记一条，同额同向，10 秒内
      *  3. 页面重扫：同一 App 同一商户的付款页被重复采集（后一次金额可能读错），3 秒内
      */
-    fun genericRuleOf(old: Transaction, tx: Transaction): String? {
+    fun genericRuleOf(
+        old: Transaction, tx: Transaction,
+        oldKind: String? = null, newKind: String? = null,
+    ): String? {
         if (old.id == tx.id && old.id != 0L) return null
         if (old.sourceApp == "手动" || tx.sourceApp == "手动") return null
         val gap = abs(old.occurredAt - tx.occurredAt)
@@ -108,11 +111,23 @@ object TwinRules {
             gap <= CaptureChannel.GENERIC_WINDOW_MS
         ) return CROSS_APP
 
-        // 规则 3：同一付款页被重复采集，金额可能读错一位（18.49 → 18.32），保留先到的那条
+        // 规则 3：同一付款页被重复采集，金额可能读错一位（18.49 → 18.32），保留先到的那条。
+        // 同额同通道的两次采集不算重扫——那是 PaymentCaptureSession 的职责，去重层吞了会丢真账。
         if (old.sourceApp == tx.sourceApp && old.type == tx.type &&
             isRealMerchant(old.merchant) && old.merchant.trim() == tx.merchant.trim() &&
-            gap <= CaptureChannel.RESCAN_WINDOW_MS
+            gap <= CaptureChannel.RESCAN_WINDOW_MS &&
+            (old.amountCents != tx.amountCents ||
+                (oldKind != null && newKind != null && oldKind != newKind))
         ) return PAGE_RESCAN
+
+        // 规则 4：同一 App 的两条采集通道（通知 / 付款页）各记了一次同一笔付款。
+        // 这是美团这类 App 最常见的重复源：通知先到入库，付款页随后补采又建一条，
+        // 两条商户写法还不一样（「未识别商户」vs 平台名），按商户根本配不上。
+        // 同通道的两次采集不在此列——那是 PaymentCaptureSession 的职责，不能吞。
+        if (old.sourceApp == tx.sourceApp && old.amountCents == tx.amountCents &&
+            old.type == tx.type && oldKind != null && newKind != null && oldKind != newKind &&
+            gap <= CaptureChannel.GENERIC_WINDOW_MS
+        ) return SAME_APP_CHANNEL
 
         return null
     }
@@ -120,6 +135,7 @@ object TwinRules {
     const val DIRECTION_CLASH = "方向冲突"
     const val CROSS_APP = "跨 App"
     const val PAGE_RESCAN = "页面重扫"
+    const val SAME_APP_CHANNEL = "同 App 两路采集"
 
     val PAYMENT_METHOD_MARKERS = listOf(
         "零钱通", "零钱", "余额宝", "账户余额", "花呗", "信用卡", "储蓄卡", "银行卡", "亲情卡",

@@ -67,6 +67,10 @@ interface TransactionDao {
     @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'channel:%'")
     suspend fun channelIdentities(id: Long): List<String>
 
+    /** v4.9 [CaptureChannel.GENERIC_NOTIFICATION] / [CaptureChannel.GENERIC_PAGE] 采集通道标记 */
+    @Query("SELECT identity FROM capture_identities WHERE transactionId = :id AND identity LIKE 'kind:%'")
+    suspend fun kindIdentities(id: Long): List<String>
+
     @Query("SELECT EXISTS(SELECT 1 FROM capture_identities WHERE identity = :identity)")
     suspend fun hasIdentity(identity: String): Boolean
 
@@ -197,6 +201,14 @@ interface TransactionDao {
                 if (!hasIdentity(identity)) register(identity, id)
             }
         }
+        // v4.9 采集通道标记（通知 / 付款页）：同一笔付款可被两条通道各记一次，
+        // 只有「通道不同」才允许自动合并——同通道的两次采集由 PaymentCaptureSession 负责。
+        suspend fun markKind(id: Long) {
+            if (sourceKind != null) {
+                val identity = "kind:$sourceKind:$id"
+                if (!hasIdentity(identity)) register(identity, id)
+            }
+        }
         suspend fun snapshot(txId: Long, decision: String, reason: String) = CaptureEvidence(
             transactionId = txId, eventDigest = eventDigest, channel = evidenceChannel,
             observedAt = tx.occurredAt, amountCents = tx.amountCents, type = tx.type,
@@ -275,6 +287,7 @@ interface TransactionDao {
                 }
             }
             markChannel(replay.id)
+            markKind(replay.id)
             appendToEvidence(replay.id)
             refreshEvidence(replay.id, tx)
             normalizeSuspects(now)
@@ -323,9 +336,15 @@ interface TransactionDao {
                     tx.occurredAt - CaptureChannel.RESCAN_WINDOW_MS,
                     tx.occurredAt + CaptureChannel.RESCAN_WINDOW_MS, tx.occurredAt,
                 ) else emptyList()
-            (byAmount + byMerchant).filter { old ->
-                old.id != tx.id && !conflictsWith(old) && TwinRules.genericRuleOf(old, tx) != null
-            }.distinctBy { it.id }
+            val candidates = (byAmount + byMerchant).distinctBy { it.id }
+            val hits = mutableListOf<Transaction>()
+            for (old in candidates) {
+                if (old.id == tx.id || conflictsWith(old)) continue
+                // 候选的采集通道（通知 / 付款页）：同 App 只有通道不同才允许合并
+                val oldKind = kindIdentities(old.id).firstOrNull()?.split(':')?.getOrNull(1)
+                if (TwinRules.genericRuleOf(old, tx, oldKind, sourceKind) != null) hits += old
+            }
+            hits
         } else emptyList()
         if (generic.size > 1) insertCaptureDiagnostic(CaptureLog(
             at = tx.occurredAt, sourceApp = tx.sourceApp, title = "通用通道关联",
@@ -346,6 +365,7 @@ interface TransactionDao {
             twin.id
         } else insert(tx)
         markChannel(id)
+        markKind(id)
         (orders + listOfNotNull(eventKey)).forEach { register(it, id) }
 
         val thisLabel = CaptureChannel.labelOf(evidenceChannel)
@@ -359,7 +379,9 @@ interface TransactionDao {
                     "自动合并：和 #${twin.id} 相隔 $gap 毫秒，" + when (rule) {
                         TwinRules.DIRECTION_CLASH -> "金额一致但方向相反，判为同一笔（保留支出）"
                         TwinRules.CROSS_APP -> "不同 App 记了同一笔，金额和方向一致"
-                        else -> "同一付款页被重复采集，保留先到的金额"
+                        TwinRules.SAME_APP_CHANNEL -> "同一笔付款被通知和付款页各记了一次"
+                        TwinRules.PAGE_RESCAN -> "同一付款页被重复采集，保留先到的金额"
+                        else -> "金额和方向一致"
                     }
                 }
                 else -> {

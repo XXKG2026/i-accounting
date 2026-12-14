@@ -29,7 +29,10 @@ class V49GenericDedupTest {
     @After fun close() = db.close()
 
     private suspend fun save(tx: Transaction, event: String? = null): Long =
-        db.txDao().insertIfNew(tx, eventId = event, sourceKind = CaptureChannel.GENERIC_NOTIFICATION)
+        saveKind(tx, event, CaptureChannel.GENERIC_NOTIFICATION)
+
+    private suspend fun saveKind(tx: Transaction, event: String?, kind: String): Long =
+        db.txDao().insertIfNew(tx, eventId = event, sourceKind = kind)
 
     private suspend fun rows() = db.txDao().allOnce()
 
@@ -96,6 +99,38 @@ class V49GenericDedupTest {
             sourceApp = "美团", occurredAt = base, rawText = "付款15.00元"), "t1")
         save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "云酱酱米线",
             sourceApp = "美团", occurredAt = base + 10_000, rawText = "付款15.00元"), "t2")
+        assertEquals(2, rows().size)
+    }
+
+    /** 真实事故复现：同一笔付款，通知先入库、付款页随后补采，商户写法还不同，必须合并 */
+    @Test fun sameAppTwoChannelsMerge() = runBlocking {
+        saveKind(Transaction(amountCents = 4133, type = TxType.EXPENSE, merchant = "美团（未识别商户）",
+            sourceApp = "美团", occurredAt = base,
+            rawText = "您的美团订单已支付成功，点击查看详情> / 您已成功付款41.33元"),
+            "n1", CaptureChannel.GENERIC_NOTIFICATION)
+        saveKind(Transaction(amountCents = 4133, type = TxType.EXPENSE, merchant = "美团",
+            sourceApp = "美团", occurredAt = base + 600,
+            rawText = "[美团 付款页] 支付成功 / ¥41.33 / 支付方式 / 招商银行信用卡(7161)"),
+            "p1", CaptureChannel.GENERIC_PAGE)
+        assertEquals(1, rows().size)
+        assertEquals(4133, rows().single().amountCents)
+    }
+
+    /** 反例：同 App、同通道、同额同向的两次采集各自成活（会话层职责，去重层不能吞） */
+    @Test fun sameAppSameChannelStaysSeparate() = runBlocking {
+        save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "云酱酱米线",
+            sourceApp = "美团", occurredAt = base, rawText = "付款15.00元"), "s1")
+        save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "云酱酱米线",
+            sourceApp = "美团", occurredAt = base + 500, rawText = "付款15.00元"), "s2")
+        assertEquals(2, rows().size)
+    }
+
+    /** 反例：同 App 同额同向 1 秒，但两个都是真实且不同的商户 → 两笔独立付款 */
+    @Test fun twoRealMerchantsStaySeparate() = runBlocking {
+        save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "云酱酱米线",
+            sourceApp = "美团", occurredAt = base, rawText = "付款15.00元"), "v1")
+        save(Transaction(amountCents = 1500, type = TxType.EXPENSE, merchant = "满彭菜场",
+            sourceApp = "美团", occurredAt = base + 800, rawText = "付款15.00元"), "v2")
         assertEquals(2, rows().size)
     }
 

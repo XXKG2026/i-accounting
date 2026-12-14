@@ -13,8 +13,8 @@ android {
         applicationId = "com.qinkun.accountbook"
         minSdk = 31
         targetSdk = 36
-        versionCode = 46
-        versionName = "4.9"
+        versionCode = 47
+        versionName = "4.9.1"
     }
 
     buildTypes {

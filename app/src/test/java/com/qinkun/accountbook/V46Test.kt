@@ -250,6 +250,9 @@ class V46Test {
                 it.type == type && it.occurredAt in from..to }
             .sortedBy { kotlin.math.abs(it.occurredAt - center) }
 
+        // v4.9 采集通道标记：假 DAO 不模拟通道，返回空即"通道未知"，规则 4 不触发
+        override suspend fun kindIdentities(id: Long): List<String> = emptyList()
+
         override suspend fun insert(tx: Transaction): Long {
             val id = nextId++
             rows += tx.copy(id = id)
