@@ -210,7 +210,7 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
                         }
                     }
                     Spacer(Modifier.height(UiSpace.s4))
-                    Text("点开修改或删除 · 长按复制金额和备注", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                    Text("向右滑动删除 · 点开修改 · 长按复制金额和备注", fontSize = UiType.supporting, color = AppColor.inkSoft)
                 }
             }
 
@@ -238,7 +238,8 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier, openAdd: androi
                     }
                     items(group.transactions, key = { it.id }) { transaction ->
                         Column(Modifier.padding(horizontal = UiSpace.s16)) {
-                            TxRow(transaction, onClick = { selectedTx = transaction })
+                            TxRow(transaction, onClick = { selectedTx = transaction },
+                                onSwipeDelete = { vm.delete(transaction) })
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = UiSpace.s24),
                                 thickness = UiSize.cardOutline,

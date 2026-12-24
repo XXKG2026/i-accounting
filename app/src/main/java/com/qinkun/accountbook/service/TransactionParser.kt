@@ -350,6 +350,10 @@ object TransactionParser {
                 (body.contains("预计") && !body.contains("扣款成功") && !body.contains("已扣款")))
         if (autoPayPending) { onFail("自动缴费尚未确认扣款"); return null }
         val autoPayDebit = autoPay && (body.contains("扣款成功") || body.contains("已扣款"))
+        // 次日「机构已到账」只是上一笔扣款的结算回执：钱同样是付给机构，不是本人收入，
+        // 且扣款阶段已经记过支出；再放进来只会多一笔「收入 ¥200 自动缴费到账通知」。
+        val autoPaySettledOnly = autoPay && body.contains("机构已到账") && !autoPayDebit
+        if (autoPaySettledOnly) { onFail("自动缴费到账回执（扣款阶段已记账）"); return null }
 
         // 排除：软排除词遇到成交确认时放行（「支付成功 20 元，获得 1 次抽奖机会」）
         val hitExclude = EXCLUDE_WORDS.firstOrNull { body.contains(it) }

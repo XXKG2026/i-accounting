@@ -224,12 +224,56 @@ val INCOME_CATEGORIES = listOf(
     "经营", "转账", "工资", "红包", "退款", "理财", "报销", "其他"
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TxRow(
     t: Transaction,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    /** 非空时开启「向右滑动删除」；向左滑不删。 */
+    onSwipeDelete: (() -> Unit)? = null,
+) {
+    if (onSwipeDelete == null) {
+        TxRowBody(t, onClick, onLongClick, modifier)
+        return
+    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd) {
+                onSwipeDelete()
+                true
+            } else false
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier.fillMaxWidth(),
+        enableDismissFromEndToStart = false,
+        backgroundContent = {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(AppColor.expense, RoundedCornerShape(UiRadius.row))
+                    .padding(horizontal = UiSpace.s24),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text("删除", color = AppColor.surface, fontWeight = FontWeight.Bold)
+            }
+        },
+    ) {
+        TxRowBody(
+            t, onClick, onLongClick,
+            Modifier.background(AppColor.paper),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TxRowBody(
+    t: Transaction,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.CHINA) }

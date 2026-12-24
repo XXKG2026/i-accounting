@@ -36,6 +36,13 @@ enum class CaptureChannel(val label: String) {
          */
         const val RESCAN_WINDOW_MS = 3_000L
 
+        /** 通知与付款页跨时段配对窗：旧付款页被延迟补抓/重开时，只把不同通道配成一对。 */
+        const val LATE_CROSS_CHANNEL_WINDOW_MS = 12 * 60 * 60_000L
+
+        /** 同一付款页指纹重现时，间隔至少 30 分钟才算「重看旧页」（短间隔离开再回交给会话层按两笔处理）。 */
+        const val PAGE_REVISIT_MIN_GAP_MS = 30 * 60_000L
+        const val PAGE_REVISIT_WINDOW_MS = 12 * 60 * 60_000L
+
         fun labelOf(channel: String): String = when (channel) {
             GENERIC_NOTIFICATION -> "通知"
             GENERIC_PAGE -> "付款页"

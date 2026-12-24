@@ -171,7 +171,8 @@ fun DetailScreen(
                                 center = Offset(x, size.height / 2f),
                             )
                         }
-                        TxRow(t, onClick = { selectedTx = t }, modifier = Modifier.weight(1f))
+                        TxRow(t, onClick = { selectedTx = t },
+                            onSwipeDelete = { vm.delete(t) }, modifier = Modifier.weight(1f))
                     }
                 }
             }

@@ -51,6 +51,22 @@ object TwinRules {
             namespace to match.groupValues[2]
         }.toList()
 
+    private val PAGE_CHROME_LINES = setOf(
+        "完成", "回首页", "返回首页", "返回商家", "返回商户", "继续逛", "关闭", "返回",
+    )
+
+    /**
+     * 付款页文本指纹：忽略「完成/回首页」等装饰按钮，保留金额、商户、支付方式等正文。
+     * 同一张付款页被切回或重开时指纹一致；金额或正文不同则不同。
+     */
+    fun pageFingerprintKey(tx: Transaction): String? {
+        val lines = tx.rawText.replace("\n", " / ").split(" / ")
+            .map { it.trim() }.filter { it.isNotEmpty() && it !in PAGE_CHROME_LINES }
+        if (lines.isEmpty()) return null
+        val normalized = listOf(tx.sourceApp, tx.type.name, tx.amountCents.toString(), lines.joinToString("|")).joinToString("#")
+        return "pagefp:" + digest(normalized)
+    }
+
     fun hasAmbiguousOrders(tx: Transaction): Boolean = labelledOrders(tx).groupBy { it.first }
         .values.any { group -> group.map { it.second }.distinct().size > 1 }
 

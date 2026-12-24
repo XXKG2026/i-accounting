@@ -173,6 +173,8 @@ interface TransactionDao {
     ): CaptureOutcome {
         val eventDigest = eventId?.takeIf { it.isNotBlank() }?.let { TwinRules.digest(it) } ?: ""
         val evidenceChannel = channel?.name ?: sourceKind ?: CaptureChannel.UNKNOWN
+        val pageFpIdentity = if (sourceKind == CaptureChannel.GENERIC_PAGE)
+            TwinRules.pageFingerprintKey(tx)?.let { "$it:${tx.occurredAt / 86_400_000L}" } else null
         // 这次采集新登记的身份：拆分时要原样搬到分出来的那笔
         val registered = mutableListOf<String>()
         suspend fun register(identity: String, id: Long) {
@@ -290,6 +292,7 @@ interface TransactionDao {
             }
             markChannel(replay.id)
             markKind(replay.id)
+            if (pageFpIdentity != null) register(pageFpIdentity, replay.id)
             appendToEvidence(replay.id)
             refreshEvidence(replay.id, tx)
             normalizeSuspects(now)
@@ -321,6 +324,33 @@ interface TransactionDao {
             text = "channel=${captureChannel?.name}; candidates=${fallback.map { it.id }}",
             success = false, reason = "alipay_channel_ambiguous: 保留独立账目，候选不唯一",
         ))
+        // 同一张付款页被切回后台再打开/从最近任务重进：页面指纹一致时直接归到原行，不再新增。
+        // 订单号冲突的候选不算；12 小时内候选不唯一也不压，避免吞掉两笔同店同额真付款。
+        val pageRevisit = if (strong == null && fallback.isEmpty() &&
+            sourceKind == CaptureChannel.GENERIC_PAGE && pageFpIdentity != null && !TwinRules.hasAmbiguousOrders(tx)
+        ) {
+            val key = pageFpIdentity.substringBeforeLast(':')
+            val day = tx.occurredAt / 86_400_000L
+            val found = mutableListOf<Transaction>()
+            for (d in (day - 1)..(day + 1)) findIdentity("$key:$d")?.let { found += it }
+            val hits = found.distinctBy { it.id }.filter { old ->
+                val gap = abs(old.occurredAt - tx.occurredAt)
+                gap in CaptureChannel.PAGE_REVISIT_MIN_GAP_MS..CaptureChannel.PAGE_REVISIT_WINDOW_MS && !conflictsWith(old)
+            }
+            if (hits.size > 1) insertCaptureDiagnostic(CaptureLog(
+                at = tx.occurredAt, sourceApp = tx.sourceApp, title = "付款页指纹关联",
+                text = "candidates=${hits.map { it.id }}",
+                success = false, reason = "page_revisit_ambiguous: 候选不唯一，保留独立账目",
+            ))
+            hits.singleOrNull()
+        } else null
+        if (pageRevisit != null) {
+            if (TwinRules.compatibleEvidence(pageRevisit, tx)) update(mergeCapture(pageRevisit, tx))
+            (orders + listOfNotNull(eventKey)).forEach { register(it, pageRevisit.id) }
+            register(pageFpIdentity!!, pageRevisit.id)
+            return CaptureOutcome(-1L, CaptureOutcome.REPLAY, "同一付款页再次展示（页面指纹一致），已跳过", targetId = pageRevisit.id)
+        }
+
         // v4.9 通用通道关联（支付宝之外）：美团/微信等同样存在「一笔付款被两路采集」，
         // 旧逻辑只在支付宝双通道内做归并，其余场景一律记两条。命中即自动合并，
         // 同时写一条 AUTO_MERGED 待确认项，用户可一键拆开。
@@ -354,7 +384,43 @@ interface TransactionDao {
             success = false, reason = "generic_ambiguous: 候选不唯一，保留独立账目",
         ))
         val genericTwin = generic.singleOrNull()
-        val twin = strong ?: fallback.singleOrNull() ?: genericTwin
+
+        // 跨时段「通知 + 付款页」补配：真机上付款页可能在几十分钟、数小时后被补抓或重开，
+        // 2 秒自动合并窗根本够不着。这里只把「尚未配过另一通道」的不同通道记录配对，
+        // 且候选必须唯一；结果写 AUTO_MERGED 待确认项，误判可在界面一键拆开。
+        suspend fun hasKindEvidence(id: Long, kind: String): Boolean = evidenceFor(id).any { ev ->
+            if (kind == CaptureChannel.GENERIC_PAGE)
+                ev.channel == CaptureChannel.GENERIC_PAGE || ev.channel == CaptureChannel.ALIPAY_RESULT_PAGE.name
+            else
+                ev.channel == CaptureChannel.GENERIC_NOTIFICATION ||
+                    ev.channel == CaptureChannel.ALIPAY_TRADE_NOTIFICATION.name ||
+                    ev.channel == CaptureChannel.ALIPAY_AUTOPAY_SUCCESS_NOTIFICATION.name
+        }
+        val lateCross = if (strong == null && fallback.isEmpty() && genericTwin == null &&
+            sourceKind != null && !TwinRules.hasAmbiguousOrders(tx)
+        ) {
+            val candidates = findTwinCandidates(
+                tx.amountCents, tx.occurredAt - CaptureChannel.LATE_CROSS_CHANNEL_WINDOW_MS,
+                tx.occurredAt + CaptureChannel.LATE_CROSS_CHANNEL_WINDOW_MS, tx.occurredAt,
+            ).distinctBy { it.id }
+            val hits = mutableListOf<Transaction>()
+            for (old in candidates) {
+                if (old.id == tx.id || old.sourceApp == "手动" || old.sourceApp != tx.sourceApp) continue
+                if (!TwinRules.compatibleEvidence(old, tx) || conflictsWith(old)) continue
+                if (listOf(old, tx).any { it.rawText.contains("退款") || it.note.contains("退款") }) continue
+                val oldKind = kindIdentities(old.id).firstOrNull()?.split(':')?.getOrNull(1) ?: continue
+                if (oldKind == sourceKind || hasKindEvidence(old.id, sourceKind)) continue
+                hits += old
+            }
+            hits
+        } else emptyList()
+        if (lateCross.size > 1) insertCaptureDiagnostic(CaptureLog(
+            at = tx.occurredAt, sourceApp = tx.sourceApp, title = "跨时段通道关联",
+            text = "candidates=${lateCross.map { it.id }}",
+            success = false, reason = "late_cross_ambiguous: 候选不唯一，保留独立账目",
+        ))
+        val lateCrossTwin = lateCross.singleOrNull()
+        val twin = strong ?: fallback.singleOrNull() ?: genericTwin ?: lateCrossTwin
         // 合并原因要在登记本次通道之前算：只看对方已有的证据
         val twinChannels = twin?.let { channelIdentities(it.id) }.orEmpty()
         val id = if (twin != null) {
@@ -368,6 +434,7 @@ interface TransactionDao {
         } else insert(tx)
         markChannel(id)
         markKind(id)
+        if (pageFpIdentity != null) register(pageFpIdentity, id)
         (orders + listOfNotNull(eventKey)).forEach { register(it, id) }
 
         val thisLabel = CaptureChannel.labelOf(evidenceChannel)
@@ -376,6 +443,10 @@ interface TransactionDao {
             val rule = genericTwin?.let { TwinRules.genericRuleOf(it, tx) }
             val reason = when {
                 !heuristic -> "订单号一致，和 #${twin.id} 是同一笔"
+                lateCrossTwin != null -> {
+                    val gapMin = abs(twin.occurredAt - tx.occurredAt) / 60_000L
+                    "自动合并：通知与付款页跨时段关联，相隔 ${gapMin} 分钟（无订单号，信息已合并）"
+                }
                 rule != null -> {
                     val gap = abs(twin.occurredAt - tx.occurredAt)
                     "自动合并：和 #${twin.id} 相隔 $gap 毫秒，" + when (rule) {
@@ -417,7 +488,8 @@ interface TransactionDao {
                 tx.amountCents, tx.occurredAt - CaptureChannel.SUSPECT_WINDOW_MS,
                 tx.occurredAt + CaptureChannel.SUSPECT_WINDOW_MS, tx.occurredAt,
             ).filter { old -> old.id != id && TwinRules.compatibleEvidence(old, tx) && !conflictsWith(old) }
-            (fallback + nearby).filter { it.id != id }.distinctBy { it.id }.take(CaptureChannel.MAX_SUSPECTS).forEach { old ->
+            val suspectPool = fallback + nearby + if (lateCross.size > 1) lateCross else emptyList()
+            suspectPool.filter { it.id != id }.distinctBy { it.id }.take(CaptureChannel.MAX_SUSPECTS).forEach { old ->
                 val gap = abs(old.occurredAt - tx.occurredAt)
                 val older = if (old.occurredAt <= tx.occurredAt) old.id else id
                 val newer = if (older == id) old.id else id
