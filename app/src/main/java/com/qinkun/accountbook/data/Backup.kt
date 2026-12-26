@@ -23,8 +23,7 @@ import java.util.Locale
  * 为什么用 CSV：Excel / Numbers / 手机自带表格都能直接打开，
  * 也不用引入 JSON 库。字段顺序固定，第一行是表头。
  *
- * 走 SAF（系统文件选择器），不需要任何存储权限 —— 这也是 App
- * 能一直不申请 INTERNET / 存储权限的原因。
+ * 本地文件导入导出走 SAF（系统文件选择器），无需存储权限。
  */
 object Backup {
 

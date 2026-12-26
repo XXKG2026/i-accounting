@@ -497,6 +497,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(UiSpace.s16))
 
+        GitHubSyncCard()
+        Spacer(Modifier.height(UiSpace.s16))
+
         SettingsSectionTitle("支持与排查")
 
         // ---- 支持的 App ----
@@ -586,7 +589,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         .getOrNull() ?: "?"
                 }
                 Text("i记账 v${appVersion}", fontSize = UiType.supporting, color = AppColor.inkSoft)
-                Text("数据全部存在本机，不联网、不上传", fontSize = UiType.supporting, color = AppColor.inkSoft)
+                Text("本机记账，仅在确认 GitHub 同步后上传账目", fontSize = UiType.supporting, color = AppColor.inkSoft)
             }
         }
 
