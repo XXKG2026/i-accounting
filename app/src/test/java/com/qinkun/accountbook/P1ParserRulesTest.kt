@@ -26,7 +26,7 @@ class P1ParserRulesTest {
 
     @Test fun balance_only_applies_to_its_clause() {
         assertEquals(2000L, p("余额100元，消费20元")!!.amountCents)
-        assertEquals(123400L, p("余额1,234元，消费20元")!!.amountCents)
+        assertEquals(2000L, p("余额1,234元，消费20元")!!.amountCents)
     }
 
     @Test fun transfer_to_you_is_income_for_both_titles() {

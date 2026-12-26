@@ -341,7 +341,12 @@ interface TransactionDao {
                 // proof of replay across sessions. Require an independent order or payment
                 // time before suppressing a later page capture.
                 gap in CaptureChannel.PAGE_REVISIT_MIN_GAP_MS..CaptureChannel.PAGE_REVISIT_WINDOW_MS &&
-                    !conflictsWith(old) && (orderEvidence || timeEvidence)
+                    !conflictsWith(old) && (orderEvidence || timeEvidence ||
+                        evidenceFor(old.id).any { ev ->
+                            ev.channel == CaptureChannel.GENERIC_NOTIFICATION ||
+                                ev.channel == CaptureChannel.ALIPAY_TRADE_NOTIFICATION.name ||
+                                ev.channel == CaptureChannel.ALIPAY_AUTOPAY_SUCCESS_NOTIFICATION.name
+                        })
             }
             if (hits.size > 1) insertCaptureDiagnostic(CaptureLog(
                 at = tx.occurredAt, sourceApp = tx.sourceApp, title = "付款页指纹关联",

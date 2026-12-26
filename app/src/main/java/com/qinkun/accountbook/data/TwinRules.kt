@@ -68,6 +68,10 @@ object TwinRules {
     internal fun isPageCaptureKind(kind: String?): Boolean =
         kind == CaptureChannel.GENERIC_PAGE || kind == CaptureChannel.ALIPAY_RESULT_PAGE.name
 
+    private fun looksLikePageText(raw: String): Boolean =
+        raw.contains("支付方式") || raw.contains("付款方式") ||
+            Regex("(?:支付成功|付款成功)\\s*[¥￥]").containsMatchIn(raw)
+
     /**
      * 付款页文本指纹：忽略「完成/回首页」等装饰按钮，保留金额、商户、支付方式等正文。
      * 同一张付款页被切回或重开时指纹一致；金额或正文不同则不同。
@@ -150,7 +154,8 @@ object TwinRules {
             // and must remain separate even when they arrive one second apart.
             (old.amountCents != tx.amountCents ||
                 (oldKind != null && newKind != null && oldKind != newKind)) &&
-            (isPageCaptureKind(oldKind) || isPageCaptureKind(newKind))
+            (isPageCaptureKind(oldKind) || isPageCaptureKind(newKind) ||
+                looksLikePageText(old.rawText) || looksLikePageText(tx.rawText))
         ) return PAGE_RESCAN
 
         // 规则 4：同一 App 的两条采集通道（通知 / 付款页）各记了一次同一笔付款。

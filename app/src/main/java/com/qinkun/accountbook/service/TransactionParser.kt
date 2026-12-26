@@ -447,7 +447,8 @@ object TransactionParser {
         // 线上事故：收入通知「你已成功收款198.00元. 已转入余额 做生意收钱提现免费>>」
         // 尾巴上的营销句含「提现」，旧逻辑拿裸「提现」做判据，把 198 元收入记成了支出。
         val withdrawReal = listOf("提现成功", "已提现", "提现到", "提现金额", "提现申请")
-            .any { body.contains(it) }
+            .any { body.contains(it) } ||
+            Regex("提现\\s*[¥￥]?\\s*[0-9][0-9,.]*\\s*(?:元)?\\s*到").containsMatchIn(body)
 
         val type = when {
             // 代付是我出钱，先于收入信号判断（「代付成功」里也可能带「成功收款」）
@@ -693,7 +694,8 @@ object TransactionParser {
 
     private fun isCardContext(text: String, pos: Int): Boolean {
         val before = text.substring(maxOf(0, pos - 12), pos)
-        return Regex("""(?:尾号|卡号|银行卡|单号|订单号|时间)\s*$""").containsMatchIn(before)
+        // 「转入银行卡 500.00 元」里的银行卡只是收款去向，金额仍是本笔提现金额。
+        return Regex("""(?:尾号|卡号|单号|订单号|时间)\s*$""").containsMatchIn(before)
     }
 
     private fun isBalanceContext(text: String, pos: Int): Boolean {
