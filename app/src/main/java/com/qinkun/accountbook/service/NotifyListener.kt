@@ -32,7 +32,7 @@ class NotifyListener : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
-        Log.i(TAG, "通知监听已连接")
+        Log.i(TAG, NotifyLogSummary.build("CONNECTED", "SERVICE_CONNECTED"))
         repo.opLog.recordAsync(scope, OperationLevel.INFO, OperationModule.NOTIFY,
             OpEvent.SERVICE_CONNECTED, OperationResult.SUCCESS)
     }
@@ -106,7 +106,7 @@ class NotifyListener : NotificationListenerService() {
                     "channel" to (channel?.name ?: "NONE"), "fieldCount" to texts.size))
             try {
                 if (parsed == null) {
-                    Log.d(TAG, "未记账（${failReason ?: "未知"}）: ${title.take(40)}")
+                    Log.d(TAG, NotifyLogSummary.build("REJECTED", "UNRECOGNIZED", fieldCount = texts.size))
                     repo.opLog.record(OperationLevel.INFO, OperationModule.NOTIFY,
                         OpEvent.NOTIFICATION_REJECTED, OperationResult.REJECTED,
                         eventDigest = eventDigest,
@@ -146,7 +146,7 @@ class NotifyListener : NotificationListenerService() {
                         // 「老顾客消费，今日第3笔收款，共计500.00元」这类附加信息
                         note = PiiMasker.mask(parsed.note),
                         occurredAt = at,
-                        rawText = PiiMasker.mask(fullText.joinToString(" / ").take(MAX_RAW_CHARS)),
+                        rawText = PiiMasker.mask(fullText.joinToString(" / ")).take(MAX_RAW_CHARS),
                     ),
                     // Notification slots may be reused. The post time distinguishes a new posting
                     // from another callback for the same posting; direction/source/amount are
@@ -183,12 +183,12 @@ class NotifyListener : NotificationListenerService() {
                 )
 
                 if (isDup) {
-                    Log.d(TAG, "重复通知，跳过: ${parsed.rawText.take(40)}")
+                    Log.d(TAG, NotifyLogSummary.build("DUPLICATE", "DUPLICATE_EVENT", parsed.amountCents, texts.size))
                 } else {
-                    Log.i(TAG, "已记账: ${parsed.sourceApp} $dir $yuan ${parsed.merchant} → $category")
+                    Log.i(TAG, NotifyLogSummary.build("SUCCESS", "RECORDED", parsed.amountCents, texts.size))
                 }
             } catch (ex: Exception) {
-                Log.e(TAG, "入库失败", ex)
+                Log.e(TAG, NotifyLogSummary.build("FAILED", "STORAGE_ERROR", fieldCount = texts.size))
                 repo.opLog.record(OperationLevel.ERROR, OperationModule.DATABASE,
                     OpEvent.TX_TRANSACTION_FAILED, OperationResult.FAILED,
                     eventDigest = eventDigest, error = ex,
@@ -227,5 +227,15 @@ class NotifyListener : NotificationListenerService() {
         const val MAX_RAW_CHARS = 500
 
         @Volatile private var lastPruneAt = 0L
+    }
+}
+
+/** 仅含固定结构化字段的通知日志摘要，不接受任何自由文本。 */
+internal object NotifyLogSummary {
+    fun build(status: String, reasonCode: String, amountCents: Long? = null, fieldCount: Int = 0): String {
+        val safeStatus = status.takeIf { it in setOf("CONNECTED", "REJECTED", "DUPLICATE", "SUCCESS", "FAILED") } ?: "EVENT"
+        val safeReason = reasonCode.takeIf { it in setOf("SERVICE_CONNECTED", "UNRECOGNIZED", "DUPLICATE_EVENT", "RECORDED", "STORAGE_ERROR") } ?: "OTHER"
+        val amount = amountCents?.takeIf { it >= 0 }?.let { " amountCents=$it" }.orEmpty()
+        return "notification status=$safeStatus reason=$safeReason fieldCount=${fieldCount.coerceAtLeast(0)}$amount"
     }
 }
