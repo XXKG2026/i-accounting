@@ -335,7 +335,13 @@ interface TransactionDao {
             for (d in (day - 1)..(day + 1)) findIdentity("$key:$d")?.let { found += it }
             val hits = found.distinctBy { it.id }.filter { old ->
                 val gap = abs(old.occurredAt - tx.occurredAt)
-                gap in CaptureChannel.PAGE_REVISIT_MIN_GAP_MS..CaptureChannel.PAGE_REVISIT_WINDOW_MS && !conflictsWith(old)
+                val orderEvidence = TwinRules.orderKeys(old).intersect(TwinRules.orderKeys(tx)).isNotEmpty()
+                val timeEvidence = TwinRules.paymentTimeKeys(old).intersect(TwinRules.paymentTimeKeys(tx)).isNotEmpty()
+                // Identical merchant/amount/success chrome is a reusable template, not
+                // proof of replay across sessions. Require an independent order or payment
+                // time before suppressing a later page capture.
+                gap in CaptureChannel.PAGE_REVISIT_MIN_GAP_MS..CaptureChannel.PAGE_REVISIT_WINDOW_MS &&
+                    !conflictsWith(old) && (orderEvidence || timeEvidence)
             }
             if (hits.size > 1) insertCaptureDiagnostic(CaptureLog(
                 at = tx.occurredAt, sourceApp = tx.sourceApp, title = "付款页指纹关联",
