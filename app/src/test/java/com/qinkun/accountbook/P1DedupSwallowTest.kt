@@ -37,9 +37,9 @@ class P1DedupSwallowTest {
     ) = db.txDao().insertIfNewOutcome(tx, eventId = event, sourceKind = kind, now = tx.occurredAt)
 
     @Test fun differentAmountNotificationsStaySeparate() = runBlocking {
-        save(Transaction(1200, TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
+        save(Transaction(amountCents = 1200L, type = TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
             occurredAt = base, rawText = "交易提醒 支出12.00元"), "notice-12", CaptureChannel.GENERIC_NOTIFICATION)
-        save(Transaction(1800, TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
+        save(Transaction(amountCents = 1800L, type = TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
             occurredAt = base + 1_000L, rawText = "交易提醒 支出18.00元"), "notice-18", CaptureChannel.GENERIC_NOTIFICATION)
 
         val rows = db.txDao().allOnce()
@@ -48,7 +48,7 @@ class P1DedupSwallowTest {
     }
 
     @Test fun crossSessionTemplateWithoutOrderOrPaymentTimeIsInserted() = runBlocking {
-        val first = Transaction(2600, TxType.EXPENSE, merchant = "模板商户", sourceApp = "美团",
+        val first = Transaction(amountCents = 2600L, type = TxType.EXPENSE, merchant = "模板商户", sourceApp = "美团",
             occurredAt = base, rawText = "支付成功 / ¥26.00 / 模板商户 / 完成")
         val second = first.copy(occurredAt = base + 60 * 60_000L)
         save(first, "page-session-1", CaptureChannel.GENERIC_PAGE)
@@ -59,7 +59,7 @@ class P1DedupSwallowTest {
     }
 
     @Test fun sameSessionReplayWithSameEventIsStillSkipped() = runBlocking {
-        val tx = Transaction(4200, TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
+        val tx = Transaction(amountCents = 4200L, type = TxType.EXPENSE, merchant = "同一家店", sourceApp = "美团",
             occurredAt = base, rawText = "支付成功 / ¥42.00 / 同一家店 / 完成")
         save(tx, "same-page-event", CaptureChannel.GENERIC_PAGE)
         val replay = save(tx.copy(rawText = tx.rawText + " / 回首页"), "same-page-event", CaptureChannel.GENERIC_PAGE)
