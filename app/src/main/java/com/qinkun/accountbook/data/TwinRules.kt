@@ -55,6 +55,19 @@ object TwinRules {
         "完成", "回首页", "返回首页", "返回商家", "返回商户", "继续逛", "关闭", "返回",
     )
 
+    // A page template alone is not independent replay evidence. Only explicit payment-time
+    // labels can distinguish a later transaction from a re-rendered page with the same text.
+    private val PAYMENT_TIME = Regex(
+        """(?:支付时间|付款时间|交易时间|成交时间)[\s:：/-]*(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[\sT]+\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}月\d{1,2}日[\s，,]*(?:\d{1,2}:\d{2}(?::\d{2})?))"""
+    )
+
+    internal fun paymentTimeKeys(tx: Transaction): Set<String> = PAYMENT_TIME.findAll(tx.rawText)
+        .map { it.groupValues[0].replace(Regex("\\s+"), " ").trim() }
+        .toSet()
+
+    internal fun isPageCaptureKind(kind: String?): Boolean =
+        kind == CaptureChannel.GENERIC_PAGE || kind == CaptureChannel.ALIPAY_RESULT_PAGE.name
+
     /**
      * 付款页文本指纹：忽略「完成/回首页」等装饰按钮，保留金额、商户、支付方式等正文。
      * 同一张付款页被切回或重开时指纹一致；金额或正文不同则不同。
@@ -132,8 +145,12 @@ object TwinRules {
         if (old.sourceApp == tx.sourceApp && old.type == tx.type &&
             isRealMerchant(old.merchant) && old.merchant.trim() == tx.merchant.trim() &&
             gap <= CaptureChannel.RESCAN_WINDOW_MS &&
+            // A different amount is only a page re-scan when at least one capture is
+            // explicitly from the result page. Two notifications have no page evidence
+            // and must remain separate even when they arrive one second apart.
             (old.amountCents != tx.amountCents ||
-                (oldKind != null && newKind != null && oldKind != newKind))
+                (oldKind != null && newKind != null && oldKind != newKind)) &&
+            (isPageCaptureKind(oldKind) || isPageCaptureKind(newKind))
         ) return PAGE_RESCAN
 
         // 规则 4：同一 App 的两条采集通道（通知 / 付款页）各记了一次同一笔付款。
