@@ -205,18 +205,26 @@ object ScreenPageParser {
             PAID_INLINE.find(n)?.let { m -> toCents(m.groupValues[1])?.let { return it } }
         }
 
-        // 1. 引导词
+        // 1. 引导词。先收集整页候选，再按标签优先级选择，避免「订单金额」挡住后面的「实付」。
+        data class LabeledAmount(val priority: Int, val index: Int, val cents: Long)
+        fun labelPriority(label: String): Int = when {
+            label.contains("实付") || label.contains("实付款") ||
+                label.contains("实际支付") || label.contains("支付金额") || label.contains("付款金额") -> 0
+            label.contains("订单金额") || label.contains("合计") -> 1
+            else -> 2
+        }
+        val labeled = ArrayList<LabeledAmount>()
         for (i in ns.indices) {
             val n = ns[i]
             val label = AMOUNT_LABELS.firstOrNull { n.contains(it) } ?: continue
             if (NOT_PAID.containsMatchIn(n.substringBefore(label))) continue
             val after = n.substringAfter(label)
-            CURRENCY_IN.find(after)?.let { m -> toCents(m.groupValues[1])?.let { return it } }
-            AMOUNT_VALUE_IN.find(after)?.let { m -> toCents(m.groupValues[1])?.let { return it } }
-            ns.getOrNull(i + 1)?.let { nx ->
-                explicitAmount(nx.trim())?.let { return it }
-            }
+            val cents = CURRENCY_IN.find(after)?.let { m -> toCents(m.groupValues[1]) }
+                ?: AMOUNT_VALUE_IN.find(after)?.let { m -> toCents(m.groupValues[1]) }
+                ?: ns.getOrNull(i + 1)?.let { nx -> explicitAmount(nx.trim()) }
+            if (cents != null) labeled += LabeledAmount(labelPriority(label), i, cents)
         }
+        labeled.minWithOrNull(compareBy<LabeledAmount> { it.priority }.thenBy { it.index })?.let { return it.cents }
 
         fun ok(i: Int): Boolean {
             val prev = ns.getOrNull(i - 1).orEmpty()
@@ -244,7 +252,8 @@ object ScreenPageParser {
             val prev = ns.getOrNull(i - 1).orEmpty()
             // 只看「自己」和「前一个节点」：金额节点后面常紧跟广告条（领取优惠券），不能因此否掉真金额。
             // 例外：下一行是立减说明、再下一行是负数时，当前金额是原价。
-            return PROMO_CARD.containsMatchIn(n) || DELIVERY_STATE.containsMatchIn(n) ||
+            val ownPromo = !EXPLICIT_AMOUNT_NODE.matches(n.trim()) && PROMO_CARD.containsMatchIn(n)
+            return ownPromo || DELIVERY_STATE.containsMatchIn(n) ||
                 PROMO_CARD.containsMatchIn(prev) || DELIVERY_STATE.containsMatchIn(prev) ||
                 deductionPair(i)
         }
