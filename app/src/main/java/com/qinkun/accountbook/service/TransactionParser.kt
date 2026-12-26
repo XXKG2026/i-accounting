@@ -70,7 +70,7 @@ object TransactionParser {
     private val INCOME_WORDS = listOf(
         "收款成功", "已收款", "到账", "退款成功", "已退款", "收入", "转入",
         // 微信/支付宝转账的高频说法
-        "收到转账", "成功收款", "你已成功收款", "向你转账", "已到账",
+        "收到转账", "成功收款", "你已成功收款", "向你转账", "向您转账", "已到账",
         // 收红包（「收到红包」同时是营销过滤的豁免词，不会被误杀）
         "收到红包", "抢到红包", "红包入账",
         // v2.9 补：这几种说法线上都出现过，原来一个都没覆盖 → 被判成支出
@@ -205,6 +205,7 @@ object TransactionParser {
     private fun isMarketingSentence(seg: String): Boolean {
         if (MARKETING_MARKERS.none { seg.contains(it) }) return false
         if (DEAL_CONFIRM.any { seg.contains(it) }) return false
+        if (seg.contains("满") && seg.contains("立减") && seg.contains("消费")) return true
         if (hasTradeStatement(seg)) return false
         return true
     }
@@ -243,20 +244,19 @@ object TransactionParser {
      * 曾经每次解析都在循环里 new Regex —— 一条通知要现编译 20 个正则，
      * 而通知监听是高频回调，纯属白烧 CPU。正则与权重一起编译一次即可。
      */
+    private val AMOUNT_DECIMAL_NUMBER = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{1,2})?"
     private val AMOUNT_LEAD_REGEXES: List<Pair<Int, Regex>> = AMOUNT_LEADS.map { (w, p) ->
-        p to Regex(
-            Regex.escape(w) + """[^0-9￥¥]{0,10}[¥￥]?\s*([0-9,]+(?:\.[0-9]{1,2})?)"""
-        )
+        p to Regex(Regex.escape(w) + "(?:\\s|[:：]|[¥￥]|了){0,6}(?<![0-9,.])($AMOUNT_DECIMAL_NUMBER)(?![0-9,])")
     }
 
     /** 阶段一之后的正则（靠货币符号或「元」推断） */
     private val AMOUNT_REGEXES = listOf(
         // 阶段二：带货币符号的
-        Regex("""(?<![0-9.,])[¥￥]\s*([0-9,]+(?:\.[0-9]{1,2})?)"""),
+        Regex("(?<![0-9.,])[¥￥]\\s*($AMOUNT_DECIMAL_NUMBER)(?![0-9,])"),
         // 阶段三：X.X ~ X.XX 元（一位小数也要认，「消费 12.5 元」）
-        Regex("""(?<![0-9.])([0-9,]+\.[0-9]{1,2})\s*元"""),
+        Regex("(?<![0-9.,])($AMOUNT_DECIMAL_NUMBER)\\s*元(?![0-9])"),
         // 阶段四：整数元
-        Regex("""(?<![0-9.])([0-9]{1,7})\s*元"""),
+        Regex("(?<![0-9.,])($AMOUNT_DECIMAL_NUMBER)\\s*元(?![0-9])"),
     )
 
     data class Parsed(
@@ -364,7 +364,7 @@ object TransactionParser {
 
         // 「向 XXX 转账」是明确的转出；「向你转账」是别人转给我，不算
         val transferOut = Regex("""向.{1,20}?转账""").containsMatchIn(body) &&
-                !body.contains("向你转账")
+                !Regex("""向[你您]转账""").containsMatchIn(body)
 
         // 少数极简通知只有「微信支付 / ¥18.00」这种，没有任何动词。
         // 兜底认成支出，但前置条件卡得很死（见 shortPayHint），宁可漏记也不误记。
@@ -416,7 +416,7 @@ object TransactionParser {
                 .none { body.contains(it) }
 
         val incomeStrong = listOf(
-            "收款成功", "已收款", "你已成功收款", "成功收款", "向你转账", "收到转账",
+            "收款成功", "已收款", "你已成功收款", "成功收款", "向你转账", "向您转账", "收到转账",
             "向你付款", "付款给你", "已入账", "收款到账", "已收钱",
             "退款成功", "已退款", "红包入账",
             // DeepSeek 复核补充：这些说法之前都没显式覆盖，全靠 hasIncome 兜底，
@@ -657,6 +657,7 @@ object TransactionParser {
 
         for ((prio, re) in AMOUNT_LEAD_REGEXES) {
             for (m in re.findAll(text)) {
+                if (isCardContext(text, m.range.first) || isBalanceContext(text, m.range.first)) continue
                 // v4.1：「今日第3笔收款，共计500.00元」「累计收款 2,000 元」是当日汇总，
                 // 不是这一笔。「共计」权重 60 会压过「X.XX 元」，把汇总当成本笔金额。
                 val before = text.substring(maxOf(0, m.range.first - 12), m.range.first)
@@ -680,13 +681,26 @@ object TransactionParser {
         val skipWords = listOf("余额", "可用", "额度", "剩余", "总计有") + SUMMARY_CONTEXT
         for (regex in AMOUNT_REGEXES) {
             for (m in regex.findAll(text)) {
+                if (isCardContext(text, m.range.first) || isBalanceContext(text, m.range.first)) continue
                 val before = text.substring(maxOf(0, m.range.first - 12), m.range.first)
-                if (skipWords.any { before.contains(it) }) continue
+                if (skipWords.filterNot { it == "余额" || it == "可用" || it == "额度" || it == "剩余" || it == "总计有" }.any { before.contains(it) }) continue
                 val d = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: continue
                 if (d > 0.0) return Math.round(d * 100)
             }
         }
         return null
+    }
+
+    private fun isCardContext(text: String, pos: Int): Boolean {
+        val before = text.substring(maxOf(0, pos - 12), pos)
+        return Regex("""(?:尾号|卡号|银行卡|单号|订单号|时间)\s*$""").containsMatchIn(before)
+    }
+
+    private fun isBalanceContext(text: String, pos: Int): Boolean {
+        val prefix = text.substring(0, pos)
+        val cut = prefix.indexOfLast { it in "，,。;；!！\n" }
+        val clause = prefix.substring(cut + 1)
+        return clause.contains("余额") || clause.contains("可用额度") || clause.contains("剩余")
     }
 
     /** 按商户名 + 通知文本猜分类 */
